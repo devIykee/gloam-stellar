@@ -1,10 +1,10 @@
 [workspace]
 resolver = "2"
-members = ["crates/gloam-pq-verify", "contracts/pq-verifier"]
+members = ["crates/gloam-pq-verify", "contracts/pq-verifier", "contracts/pq-bench"]
 
 [profile.release]
 opt-level = 3
-overflow-checks = false
+overflow-checks = true
 debug = 0
 strip = "symbols"
 debug-assertions = false

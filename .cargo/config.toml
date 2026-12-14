@@ -1,0 +1,5 @@
+# Loop strength reduction rewrites the limb loads in the field kernels to plain address
+# arithmetic, which keeps wasm from folding constant offsets into the loads (two more metered
+# instructions per load). Without it the kernels run about 10% cheaper on Soroban.
+[target.wasm32v1-none]
+rustflags = ["-C", "llvm-args=-disable-lsr"]

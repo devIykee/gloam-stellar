@@ -1,0 +1,223 @@
+//! The compiled contract (target/wasm32v1-none/release/gloam_pq_verifier.wasm, built with
+//! `stellar contract build`) run under Soroban's metered wasm interpreter with the live
+//! network limits (400M instructions, 40 MiB, 129 KiB writes), on real proofs.
+//! Run `make test` (or build the wasm first): `cargo test -p gloam-pq-verifier --release -- --nocapture`.
+
+use sha3::{Digest, Keccak256};
+use soroban_sdk::testutils::Address as _;
+use soroban_sdk::xdr::ContractCostType;
+use soroban_sdk::{Address, Bytes, BytesN, Env, Vec};
+
+mod pq {
+    soroban_sdk::contractimport!(file = "../../target/wasm32v1-none/release/gloam_pq_verifier.wasm");
+}
+
+fn fixture(name: &str, ext: &str) -> std::vec::Vec<u8> {
+    std::fs::read(format!("{}/../../fixtures/{name}.{ext}", env!("CARGO_MANIFEST_DIR"))).unwrap()
+}
+
+fn keccak(b: &[u8]) -> [u8; 32] {
+    Keccak256::digest(b).into()
+}
+
+struct Case {
+    id: u32,
+    name: &'static str,
+}
+
+const CASES: [Case; 3] = [Case { id: 1, name: "shield" }, Case { id: 2, name: "transfer" }, Case { id: 3, name: "unshield" }];
+
+fn deploy(env: &Env, c: &Case) -> pq::Client<'static> {
+    let blob = Bytes::from_slice(env, &fixture(c.name, "pqc"));
+    let id = env.register(pq::WASM, (c.id, blob));
+    pq::Client::new(env, &id)
+}
+
+fn pubs(env: &Env, c: &Case) -> Vec<BytesN<32>> {
+    let raw = fixture(c.name, "pub");
+    let mut v = Vec::new(env);
+    for w in raw.chunks(32) {
+        v.push_back(BytesN::from_array(env, &w.try_into().unwrap()));
+    }
+    v
+}
+
+fn report(env: &Env, label: &str) -> i64 {
+    let r = env.cost_estimate().resources();
+    let b = env.cost_estimate().budget();
+    let wasm = b.tracker(ContractCostType::WasmInsnExec).cpu;
+    let keccak = b.tracker(ContractCostType::ComputeKeccak256Hash);
+    let vm = b.tracker(ContractCostType::VmInstantiation).cpu + b.tracker(ContractCostType::VmCachedInstantiation).cpu;
+    println!(
+        "{label:<34} cpu {:>11} ({:.1}% of 400M)  mem {:>10}  wasm-insn cpu {:>11}  keccak calls {:>5} cpu {:>9}  vm-inst cpu {:>9}  reads {} writes {} write-bytes {}",
+        r.instructions,
+        r.instructions as f64 / 4e6,
+        r.mem_bytes,
+        wasm,
+        keccak.iterations,
+        keccak.cpu,
+        vm,
+        r.memory_read_entries,
+        r.write_entries,
+        r.write_bytes
+    );
+    r.instructions
+}
+
+#[test]
+fn deploy_checks_the_blob() {
+    let env = Env::default();
+    for c in &CASES {
+        let mut blob = fixture(c.name, "pqc");
+        blob[40] ^= 1;
+        let b = Bytes::from_slice(&env, &blob);
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| env.register(pq::WASM, (c.id, b.clone()))));
+        assert!(r.is_err(), "{} deployed with a changed blob", c.name);
+    }
+    // the right blob for the wrong circuit
+    let b = Bytes::from_slice(&env, &fixture("shield", "pqc"));
+    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| env.register(pq::WASM, (2u32, b.clone()))));
+    assert!(r.is_err());
+}
+
+#[test]
+fn shield_verifies_in_one_call() {
+    let env = Env::default();
+    let c = &CASES[0];
+    let client = deploy(&env, c);
+    report(&env, "shield deploy (blob 54,464 B)");
+    for ext in ["proof", "proof2"] {
+        let proof = Bytes::from_slice(&env, &fixture(c.name, ext));
+        assert!(client.verify(&proof, &pubs(&env, c)));
+        report(&env, &format!("shield verify ({} B)", proof.len()));
+    }
+}
+
+/// Every circuit in one call, with the limits lifted for the two that cannot be one
+/// transaction anyway (their proofs are over 129 KiB): this is the verification cost alone.
+#[test]
+fn verification_cost_per_circuit() {
+    for c in &CASES {
+        let env = Env::default();
+        env.cost_estimate().disable_resource_limits();
+        let client = deploy(&env, c);
+        let proof = Bytes::from_slice(&env, &fixture(c.name, "proof"));
+        assert!(client.verify(&proof, &pubs(&env, c)));
+        let cpu = report(&env, &format!("{} verify ({} B)", c.name, proof.len()));
+        assert!(cpu < 400_000_000, "{} needs {cpu} instructions", c.name);
+        env.cost_estimate().budget().print();
+    }
+}
+
+#[test]
+fn tampered_proofs_and_inputs_are_refused() {
+    for c in &CASES {
+        let env = Env::default();
+        env.cost_estimate().disable_resource_limits();
+        let client = deploy(&env, c);
+        let good = fixture(c.name, "proof");
+        let p = pubs(&env, c);
+        // flipped bytes in the root, a sumcheck round, Q, a column and the last sibling
+        for at in [40usize, 32 * 5 + 3, 32 * 600 + 17, good.len() / 2 + 1, good.len() - 2] {
+            let mut bad = good.clone();
+            bad[at] ^= 0x10;
+            assert!(!client.verify(&Bytes::from_slice(&env, &bad), &p), "{} byte {at}", c.name);
+        }
+        // a wrong public input
+        let mut wrong = p.clone();
+        let mut w = wrong.get(0).unwrap().to_array();
+        w[31] ^= 1;
+        wrong.set(0, BytesN::from_array(&env, &w));
+        assert!(!client.verify(&Bytes::from_slice(&env, &good), &wrong));
+        // a non-canonical public input (x + p) and a non-canonical proof word (G1 + p)
+        let add_p = |x: &mut [u8]| {
+            let pb = gloam_pq_verify::field::P_BE;
+            let mut carry = 0u16;
+            for i in (0..32).rev() {
+                let s = x[i] as u16 + pb[i] as u16 + carry;
+                x[i] = s as u8;
+                carry = s >> 8;
+            }
+            assert_eq!(carry, 0);
+        };
+        let mut np = p.clone();
+        let mut w0 = np.get(0).unwrap().to_array();
+        add_p(&mut w0);
+        np.set(0, BytesN::from_array(&env, &w0));
+        assert!(!client.verify(&Bytes::from_slice(&env, &good), &np));
+        let mut bad = good.clone();
+        add_p(&mut bad[64..96]);
+        assert!(!client.verify(&Bytes::from_slice(&env, &bad), &p));
+        // wrong count of public inputs, truncated and padded proofs, an empty proof
+        let mut fewer = p.clone();
+        fewer.pop_back();
+        assert!(!client.verify(&Bytes::from_slice(&env, &good), &fewer));
+        assert!(!client.verify(&Bytes::from_slice(&env, &good[..good.len() - 32]), &p));
+        let mut longer = good.clone();
+        longer.extend_from_slice(&[0u8; 32]);
+        assert!(!client.verify(&Bytes::from_slice(&env, &longer), &p));
+        assert!(!client.verify(&Bytes::new(&env), &p));
+        // another circuit's valid proof
+        let other = &CASES[(c.id as usize) % 3];
+        assert!(!client.verify(&Bytes::from_slice(&env, &fixture(other.name, "proof")), &pubs(&env, other)));
+    }
+}
+
+/// Transfer and unshield in two transactions under the live limits: stage the first part,
+/// then send the rest and verify.
+#[test]
+fn staged_two_transactions() {
+    for c in &CASES[1..] {
+        let env = Env::default();
+        let client = deploy(&env, c);
+        env.mock_all_auths();
+        let sender = Address::generate(&env);
+        let proof = fixture(c.name, "proof");
+        let hash = BytesN::from_array(&env, &keccak(&proof));
+        let cut = 64_000;
+        client.stage(&sender, &hash, &0, &Bytes::from_slice(&env, &proof[..cut]));
+        report(&env, &format!("{} stage part 0 ({} B)", c.name, cut));
+        let tail = Bytes::from_slice(&env, &proof[cut..]);
+        assert!(client.verify_staged(&sender, &hash, &1, &tail, &pubs(&env, c)));
+        report(&env, &format!("{} verify_staged (tail {} B)", c.name, tail.len()));
+        // the parts are gone: the same call again is refused
+        assert!(!client.verify_staged(&sender, &hash, &1, &tail, &pubs(&env, c)));
+    }
+}
+
+#[test]
+fn staged_parts_cannot_be_hijacked() {
+    let c = &CASES[1];
+    let env = Env::default();
+    env.cost_estimate().disable_resource_limits();
+    let client = deploy(&env, c);
+    env.mock_all_auths();
+    let alice = Address::generate(&env);
+    let mallory = Address::generate(&env);
+    let proof = fixture(c.name, "proof");
+    let hash = BytesN::from_array(&env, &keccak(&proof));
+    let cut = 64_000;
+    let part = Bytes::from_slice(&env, &proof[..cut]);
+    let tail = Bytes::from_slice(&env, &proof[cut..]);
+    client.stage(&alice, &hash, &0, &part);
+
+    // Mallory cannot finish Alice's proof: her key holds nothing
+    assert!(!client.verify_staged(&mallory, &hash, &1, &tail, &pubs(&env, c)));
+    // Mallory cannot write into Alice's slot without Alice's authorization
+    env.set_auths(&[]);
+    let mut junk = proof[..cut].to_vec();
+    junk[100] ^= 1;
+    assert!(client.try_stage(&alice, &hash, &0, &Bytes::from_slice(&env, &junk)).is_err());
+    assert!(client.try_verify_staged(&alice, &hash, &1, &tail, &pubs(&env, c)).is_err());
+    env.mock_all_auths();
+    // a swapped part under the same hash is refused (the joined proof no longer hashes to it)
+    let bob = Address::generate(&env);
+    client.stage(&bob, &hash, &0, &Bytes::from_slice(&env, &junk));
+    assert!(!client.verify_staged(&bob, &hash, &1, &tail, &pubs(&env, c)));
+    // Alice's own parts are intact and verify
+    assert!(client.verify_staged(&alice, &hash, &1, &tail, &pubs(&env, c)));
+    // only the sender can call verify_staged: the recorded auth is Alice's
+    let auths = env.auths();
+    assert_eq!(auths.len(), 1);
+    assert_eq!(auths[0].0, alice);
+}

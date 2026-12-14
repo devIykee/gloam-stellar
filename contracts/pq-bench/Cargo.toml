@@ -1,0 +1,19 @@
+[package]
+name = "gloam-pq-bench"
+version = "0.1.0"
+edition = "2021"
+description = "Microbenchmarks: BN254 scalar field math and Keccak on the Soroban host versus inside wasm"
+license = "MIT"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+doctest = false
+
+[dependencies]
+soroban-sdk = { version = "30.0.0", features = ["alloc", "hazmat-crypto"] }
+gloam-pq-verify = { path = "../../crates/gloam-pq-verify", features = ["profile"] }
+tiny-keccak = { version = "2.0.2", features = ["keccak"] }
+
+[dev-dependencies]
+soroban-sdk = { version = "30.0.0", features = ["alloc", "hazmat-crypto", "testutils"] }

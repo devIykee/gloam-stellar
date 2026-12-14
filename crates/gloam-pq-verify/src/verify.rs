@@ -3,7 +3,7 @@
 //! transcript absorbs the proof's own words (decoding is canonical, so a word and the field
 //! element it decodes to are interchangeable), and a leaf is hashed straight from the proof.
 
-use crate::field::{eq_eval, eq_table_into, horner, is_canonical, Fr};
+use crate::field::{dot_idx, dot_raw, eq_eval, eq_table_into, horner, is_canonical, Fr, Raw};
 use crate::Hasher;
 use alloc::vec;
 use alloc::vec::Vec;
@@ -191,6 +191,16 @@ impl<'a> Reader<'a> {
         }
         Ok((start, self.pos))
     }
+    #[inline]
+    fn raw(&mut self) -> R<Raw> {
+        Raw::from_be(self.word()?).ok_or(Reject::NotCanonical)
+    }
+    fn raws(&mut self, out: &mut [Raw]) -> R<()> {
+        for o in out.iter_mut() {
+            *o = self.raw()?;
+        }
+        Ok(())
+    }
     fn remaining_words(&self) -> usize {
         (self.buf.len() - self.pos) / 32
     }
@@ -293,6 +303,10 @@ fn ensure(b: bool, r: Reject) -> R<()> {
 /// Verify `proof` for `circuit` against `public_inputs` (32-byte big-endian words, each `< p`),
 /// with `blob` the circuit blob whose Keccak is `circuit.digest()` (the caller pins it).
 pub fn verify<H: Hasher>(hasher: &H, circuit: Circuit, blob: &[u8], proof: &[u8], public_inputs: &[[u8; 32]]) -> R<()> {
+    #[cfg(feature = "profile")]
+    if crate::profile::here(100) {
+        return Ok(());
+    }
     let p = circuit.params();
     let (m, k, kk, n, t) = (p.m(), p.k(), p.kk(), p.n(), p.t);
     let rows_n = p.rows();
@@ -349,6 +363,10 @@ pub fn verify<H: Hasher>(hasher: &H, circuit: Circuit, blob: &[u8], proof: &[u8]
     ensure(claim.eq(&want), Reject::OuterFinal)?;
     tr.absorb(&proof[a..b]);
 
+    #[cfg(feature = "profile")]
+    if crate::profile::here(1) {
+        return Ok(());
+    }
     // inner sumcheck
     let gamma = tr.challenge();
     let g2_at = rd.pos;
@@ -383,10 +401,18 @@ pub fn verify<H: Hasher>(hasher: &H, circuit: Circuit, blob: &[u8], proof: &[u8]
     }
     let top = ry[p.nu];
     let zry = Fr::ONE.sub(&top).mul(&vw).add(&top.mul(&xpub));
-    let mx = eval_matrix(blob, &p, rx, ry, &gamma, &gamma2).ok_or(Reject::Blob)?;
+    #[cfg(feature = "profile")]
+    if crate::profile::here(2) {
+        return Ok(());
+    }
+    let mx = eval_matrix(blob, &p, rx, ry, &gamma, &gamma2).ok_or(Reject::Blob)?.to_mont();
     ensure(claim.eq(&mx.mul(&zry).add(&rho2.mul(&e2))), Reject::InnerFinal)?;
     tr.absorb(&proof[a2..b2]);
 
+    #[cfg(feature = "profile")]
+    if crate::profile::here(3) {
+        return Ok(());
+    }
     // opening
     let lam = [tr.challenge(), tr.challenge(), tr.challenge()];
     let mut beta = [Fr::ONE; 40];
@@ -396,17 +422,17 @@ pub fn verify<H: Hasher>(hasher: &H, circuit: Circuit, blob: &[u8], proof: &[u8]
         }
     }
     let cq_at = rd.pos;
-    let mut hpoly = vec![Fr::ZERO; p.lq()];
-    let mut cp = vec![Fr::ZERO; kk];
-    rd.fields(&mut cp)?;
-    rd.fields(&mut hpoly)?;
+    let mut hpoly = vec![Raw::ZERO; p.lq()];
+    let mut cp = vec![Raw::ZERO; kk];
+    rd.raws(&mut cp)?;
+    rd.raws(&mut hpoly)?;
     let target = lam[0].mul(&vw).add(&lam[1].mul(&e1)).add(&lam[2].mul(&e2));
-    ensure(hpoly[k - 1].eq(&target), Reject::Opening)?;
+    ensure(hpoly[k - 1].eq(&target.to_raw()), Reject::Opening)?;
     tr.absorb(&proof[cq_at..rd.pos]);
     let z = tr.challenge();
-    // H = Q + z cp: one Horner per query instead of two
+    // H = Q + z cp: one evaluation per query instead of two
     for (h, c) in hpoly.iter_mut().zip(cp.iter()) {
-        *h = h.add(&z.mul(c));
+        *h = z.mul_add_raw(c, h);
     }
     drop(cp);
 
@@ -423,6 +449,10 @@ pub fn verify<H: Hasher>(hasher: &H, circuit: Circuit, blob: &[u8], proof: &[u8]
     let sib_len = multiproof_len(&idx, p.log_n);
     ensure(rd.remaining_words() == idx.len() * (rows_n + 1) + sib_len, Reject::Length)?;
 
+    #[cfg(feature = "profile")]
+    if crate::profile::here(4) {
+        return Ok(());
+    }
     // a_i = lambda1 eq(ry_hi, i); bg (only the first lg entries are nonzero)
     let mut a_w = vec![Fr::ZERO; m];
     eq_table_into(&ry[p.log_k..p.nu], &mut a_w);
@@ -445,61 +475,63 @@ pub fn verify<H: Hasher>(hasher: &H, circuit: Circuit, blob: &[u8], proof: &[u8]
             pw = pw.mul(&ry[i]);
         }
     }
-    // w^(2^b) and w^(-2^b) for b < log_n: eta = w^j from at most log_n multiplications
-    let (w, w_inv) = omega(p.log_n);
-    let mut wpow = [Fr::ZERO; 16];
-    let mut wipow = [Fr::ZERO; 16];
-    wpow[0] = w;
-    wipow[0] = w_inv;
-    for b in 1..p.log_n {
-        wpow[b] = wpow[b - 1].square();
-        wipow[b] = wipow[b - 1].square();
+    // w^e for any e < n from two tables: w^(e mod 2^h) w^(2^h (e >> h))
+    let (w, _) = omega(p.log_n);
+    let h = (p.log_n + 1) / 2;
+    let mut w_lo = vec![Fr::ONE; 1 << h];
+    for i in 1..w_lo.len() {
+        w_lo[i] = w_lo[i - 1].mul(&w);
     }
+    let w_step = w_lo[w_lo.len() - 1].mul(&w);
+    let mut w_hi = vec![Fr::ONE; 1 << (p.log_n - h)];
+    for i in 1..w_hi.len() {
+        w_hi[i] = w_hi[i - 1].mul(&w_step);
+    }
+    let wpow = |e: usize| -> Fr {
+        let e = e & (n - 1);
+        w_lo[e & ((1 << h) - 1)].mul(&w_hi[e >> h])
+    };
     let r_lo = &ry[..p.log_k];
+    let mut one_minus = [Fr::ZERO; 16];
+    for (o, rb) in one_minus.iter_mut().zip(r_lo) {
+        *o = Fr::ONE.sub(rb);
+    }
+    #[cfg(feature = "profile")]
+    if crate::profile::here(5) {
+        return Ok(());
+    }
     let mut leaves: Vec<(usize, [u8; 32])> = Vec::with_capacity(idx.len());
-    let mut col = [Fr::ZERO; 40];
+    let mut col = [Raw::ZERO; 40];
     for &j in &idx {
         let leaf_at = rd.pos;
         rd.word()?; // salt
-        rd.fields(&mut col[..rows_n])?;
+        rd.raws(&mut col[..rows_n])?;
         leaves.push((j, hasher.keccak(&[&proof[leaf_at..rd.pos]])));
-        let mut eta = Fr::ONE;
-        let mut eta_inv = Fr::ONE;
-        for b in 0..p.log_n {
-            if (j >> b) & 1 == 1 {
-                eta = eta.mul(&wpow[b]);
-                eta_inv = eta_inv.mul(&wipow[b]);
-            }
-        }
+        // eta = w^j, eta^-1 = w^(n - j), eta^k and eta^(k-1)
+        let eta = wpow(j);
+        let eta_inv = wpow(n - j);
+        let eta_k = wpow(j << p.log_k);
+        let eta_k1 = wpow(j * (k - 1));
         // proximity row and linear check
-        let mut comb = Fr::ZERO;
-        for i in 0..rows_n {
-            comb = comb.add(&beta[i].mul(&col[i]));
-        }
-        let mut wsum = Fr::ZERO;
-        for i in 0..m {
-            wsum = wsum.add(&a_w[i].mul(&col[i]));
-        }
-        // eta^k by squaring; eta^(k-1) = eta^k eta^-1
-        let mut eta_k = eta;
-        for _ in 0..p.log_k {
-            eta_k = eta_k.square();
-        }
-        let eta_k1 = eta_k.mul(&eta_inv);
+        let comb = dot_raw(&beta[..rows_n], &col[..rows_n]);
+        let wsum = dot_raw(&a_w, &col[..m]);
         // E*(eta) = eta^(k-1) prod_b ((1 - r_b) + r_b eta^(-2^b))
         let mut prod = Fr::ONE;
         let mut pw = eta_inv;
-        for rb in r_lo {
-            prod = prod.mul(&Fr::ONE.sub(rb).add(&rb.mul(&pw)));
+        for (rb, om) in r_lo.iter().zip(one_minus.iter()) {
+            prod = prod.mul(&rb.mul_add(&pw, om));
             pw = pw.square();
         }
         // BG*(eta) = sum_j bg_j eta^(k-1-j) = eta^(k-1) sum_j bg_j eta^-j
         let bgs = horner(&bg, &eta_inv);
-        let rhs = eta_k1
-            .mul(&prod.mul(&wsum).add(&bgs.mul(&col[p.row_g()])))
-            .add(&col[p.row_m0()])
-            .add(&eta_k.mul(&col[p.row_m1()]));
-        ensure(horner(&hpoly, &eta).eq(&rhs.add(&z.mul(&comb))), Reject::QueryCheck)?;
+        let inner = bgs.mul_add_raw(&col[p.row_g()], &prod.mul_raw(&wsum));
+        let rhs = eta_k.mul_add_raw(&col[p.row_m1()], &eta_k1.mul_add_raw(&inner, &col[p.row_m0()]));
+        // H(eta) = rhs + z comb
+        ensure(Raw::eval(&hpoly, &eta).eq(&z.mul_add_raw(&comb, &rhs)), Reject::QueryCheck)?;
+    }
+    #[cfg(feature = "profile")]
+    if crate::profile::here(6) {
+        return Ok(());
     }
     let sib = &proof[rd.pos..];
     ensure(sib.len() == 32 * sib_len, Reject::Length)?;
@@ -544,7 +576,7 @@ pub fn blob_header(blob: &[u8], p: &Params) -> Option<[usize; BLOB_NUM_WORDS]> {
 /// `A~ + gamma B~ + gamma^2 C~` at (rx, ry) from the blob, walking the row stream in place
 /// (circuit.rs `eval_matrix`). The blob is pinned by its Keccak, so this reads the layout
 /// `parse_blob` checks, and still refuses (None) anything out of range rather than panic.
-pub fn eval_matrix(blob: &[u8], p: &Params, rx: &[Fr], ry: &[Fr], gamma: &Fr, gamma2: &Fr) -> Option<Fr> {
+pub fn eval_matrix(blob: &[u8], p: &Params, rx: &[Fr], ry: &[Fr], gamma: &Fr, gamma2: &Fr) -> Option<Raw> {
     let head = blob_header(blob, p)?;
     let (mu, nu, l) = (head[0], head[1], head[9]);
     let (nv, nr, nt, ns) = (head[10], head[11], head[12], head[13]);
@@ -557,11 +589,11 @@ pub fn eval_matrix(blob: &[u8], p: &Params, rx: &[Fr], ry: &[Fr], gamma: &Fr, ga
     let vb = slot + 1 + nr;
     let n_comp = n_wires - 1 - p.n_pub + 7;
 
-    // value table, in Montgomery form
+    // value table, as is
     let mut vals = Vec::with_capacity(nv);
     for i in 0..nv {
         let o = 32 * (BLOB_HEADER_WORDS + i);
-        vals.push(Fr::from_be(blob.get(o..o + 32)?.try_into().ok()?)?);
+        vals.push(Raw::from_be(blob.get(o..o + 32)?.try_into().ok()?)?);
     }
     let mut pos = 32 * (BLOB_HEADER_WORDS + nv);
     let res_at = pos;
@@ -586,9 +618,9 @@ pub fn eval_matrix(blob: &[u8], p: &Params, rx: &[Fr], ry: &[Fr], gamma: &Fr, ga
     }
     let colw = |c: usize| -> Option<Fr> { Some(c_lo[c & (slot - 1)].mul(hi.get(c >> l)?)) };
 
-    // one row of the stream: (position if residual, [acc_A, acc_B, acc_C]) using `tbl`
-    let mut total = Fr::ZERO;
-    let read_row = |pos: &mut usize, with_pos: bool, col_lo: usize, tbl: &[Fr]| -> Option<(usize, Fr)> {
+    // one row of the stream: its position (residual rows) and its A, B and C sums against `tbl`
+    let mut items = [(0u32, 0u32); 255];
+    let mut read_row = |pos: &mut usize, with_pos: bool, col_lo: usize, tbl: &[Fr]| -> Option<(usize, [Raw; 3])> {
         loop {
             let chunk_end = (*pos / CHUNK_BYTES + 1) * CHUNK_BYTES;
             let h = if *pos + 4 <= chunk_end { be32(blob, *pos)? } else { 0 };
@@ -612,25 +644,27 @@ pub fn eval_matrix(blob: &[u8], p: &Params, rx: &[Fr], ry: &[Fr], gamma: &Fr, ga
                 rp = be32(blob, *pos)? as usize;
                 *pos += 4;
             }
-            let mut accs = [Fr::ZERO; 3];
+            let mut sums = [Raw::ZERO; 3];
             for (mi, cnt) in counts.iter().enumerate() {
                 let lo = vb + mi * nv;
-                let mut acc = Fr::ZERO;
-                for _ in 0..*cnt {
+                for slot in items[..*cnt].iter_mut() {
                     let it = be32(blob, *pos)? as usize;
                     *pos += 4;
                     let (c, vf) = (it >> 16, it & 0xffff);
-                    if vf < lo || vf >= lo + nv || c < col_lo {
+                    if vf < lo || vf >= lo + nv || c < col_lo || c - col_lo >= tbl.len() {
                         return None;
                     }
-                    acc = acc.add(&tbl.get(c - col_lo)?.mul(&vals[vf - lo]));
+                    *slot = ((c - col_lo) as u32, (vf - lo) as u32);
                 }
-                accs[mi] = acc;
+                sums[mi] = dot_idx(tbl, &vals, &items[..*cnt]);
             }
             *pos = row_end;
-            return Some((rp, accs[0].add(&gamma.mul(&accs[1])).add(&gamma2.mul(&accs[2]))));
+            return Some((rp, sums));
         }
     };
+    // row weights and row sums, combined at the end: sum_rows w (A + gamma B + gamma^2 C)
+    let mut wts: Vec<Fr> = Vec::new();
+    let mut sums: [Vec<Raw>; 3] = [Vec::new(), Vec::new(), Vec::new()];
 
     // templates: each evaluated once, weighted by its slots
     let mut di = td_at;
@@ -653,8 +687,11 @@ pub fn eval_matrix(blob: &[u8], p: &Params, rx: &[Fr], ry: &[Fr], gamma: &Fr, ga
         }
         tbl[slot] = s2;
         for j in 0..rows {
-            let (_, acc) = read_row(&mut pos, false, 0, &tbl)?;
-            total = total.add(&r_lo.get(j)?.mul(&acc));
+            let (_, row) = read_row(&mut pos, false, 0, &tbl)?;
+            wts.push(*r_lo.get(j)?);
+            for (v, r) in sums.iter_mut().zip(row) {
+                v.push(r);
+            }
         }
     }
     // residual rows
@@ -663,8 +700,12 @@ pub fn eval_matrix(blob: &[u8], p: &Params, rx: &[Fr], ry: &[Fr], gamma: &Fr, ga
         rtbl.push(colw(be16(blob, res_at + 2 * i)?)?);
     }
     for _ in 0..nres {
-        let (rp, acc) = read_row(&mut pos, true, slot + 1, &rtbl)?;
-        total = total.add(&r_lo[rp & (slot - 1)].mul(r_hi.get(rp >> l)?).mul(&acc));
+        let (rp, row) = read_row(&mut pos, true, slot + 1, &rtbl)?;
+        wts.push(r_lo[rp & (slot - 1)].mul(r_hi.get(rp >> l)?));
+        for (v, r) in sums.iter_mut().zip(row) {
+            v.push(r);
+        }
     }
-    Some(total)
+    let [a, b, c] = [dot_raw(&wts, &sums[0]), dot_raw(&wts, &sums[1]), dot_raw(&wts, &sums[2])];
+    Some(gamma2.mul_add_raw(&c, &gamma.mul_add_raw(&b, &a)))
 }

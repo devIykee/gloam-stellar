@@ -10,7 +10,21 @@
 extern crate alloc;
 
 pub mod field;
+mod mont;
 pub mod verify;
+
+/// Stop points for measuring the cost of each phase (feature `profile`).
+#[cfg(feature = "profile")]
+pub mod profile {
+    use core::sync::atomic::{AtomicU8, Ordering};
+    pub static STOP: AtomicU8 = AtomicU8::new(0);
+    pub fn set(at: u8) {
+        STOP.store(at, Ordering::Relaxed);
+    }
+    pub fn here(at: u8) -> bool {
+        STOP.load(Ordering::Relaxed) == at
+    }
+}
 
 pub use verify::{verify, Circuit, Params, Reject};
 

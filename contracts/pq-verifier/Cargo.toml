@@ -1,0 +1,19 @@
+[package]
+name = "gloam-pq-verifier"
+version = "0.1.0"
+edition = "2021"
+description = "Soroban contract that verifies Gloam's post-quantum (gloam-pq v1) proofs"
+license = "MIT"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+doctest = false
+
+[dependencies]
+soroban-sdk = { version = "30.0.0", features = ["alloc"] }
+gloam-pq-verify = { path = "../../crates/gloam-pq-verify" }
+
+[dev-dependencies]
+soroban-sdk = { version = "30.0.0", features = ["alloc", "testutils"] }
+sha3 = { version = "0.10", default-features = false }

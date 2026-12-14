@@ -14,3 +14,7 @@ ark-bn254 = { version = "0.5", default-features = false, features = ["scalar_fie
 sha3 = { version = "0.10", default-features = false }
 rand_chacha = { version = "0.3", default-features = false }
 rand_core = { version = "0.6", default-features = false }
+
+[features]
+count = []
+profile = []
