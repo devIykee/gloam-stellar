@@ -1,18 +1,26 @@
 //! Gloam post-quantum proof verifier on Soroban (prototype).
 //!
 //! One contract instance per circuit (shield, transfer or unshield), like the EVM vaults'
-//! PQShieldVerifier, PQTransferVerifier and PQUnshieldVerifier. The constructor takes the
-//! circuit blob, refuses it unless its Keccak equals the digest compiled in for that circuit,
-//! and keeps it in persistent entries of at most `BLOB_PART` bytes (a ledger entry holds at
-//! most 64 KiB). Nothing can change the blob afterwards: there is no owner and no setter.
+//! PQShieldVerifier, PQTransferVerifier and PQUnshieldVerifier. The circuit blob is kept in
+//! persistent entries of `BLOB_PART` bytes (a ledger entry holds at most 64 KiB). Anyone can
+//! write a part with `load`, which refuses it unless its Keccak is the one compiled in for
+//! that part (`PART_DIGESTS`, slices of the blob whose Keccak is the circuit's pinned digest;
+//! a test checks both). A part can only ever hold its one right value, so there is no owner,
+//! no setter and nothing to seal, and `verify` refuses until every part is in. The blob is not
+//! a constructor argument because a deploy's authorization entry repeats the constructor
+//! arguments, which would put it in the transaction twice (over the size limit for transfer
+//! and unshield).
 //!
 //! A shield proof (about 60 KB) fits one transaction and goes to `verify`. A transfer or
 //! unshield proof (about 150 KB) does not fit the 129 KiB transaction limit, so the sender
 //! writes its first part with `stage` in one transaction and sends the rest to
 //! `verify_staged` in the next. Staged parts are keyed by (sender, Keccak of the whole proof,
-//! index): only the sender can write or use them (`require_auth`), and `verify_staged`
-//! refuses unless the joined proof hashes to the key, so a part cannot be swapped and nobody
-//! can finish someone else's staged proof.
+//! index): only the sender can write or use them, and `verify_staged` refuses unless the
+//! joined proof hashes to the key, so a part cannot be swapped and nobody can finish someone
+//! else's staged proof. The sender authorizes small arguments only (`require_auth_for_args`):
+//! the Keccak of a staged part, and the proof hash and public inputs for `verify_staged`,
+//! because an authorization entry carries its arguments and the proof bytes would otherwise be
+//! in the transaction twice.
 #![no_std]
 
 extern crate alloc;
@@ -20,7 +28,7 @@ extern crate alloc;
 use alloc::vec;
 use alloc::vec::Vec as AVec;
 use gloam_pq_verify::{Circuit, Hasher};
-use soroban_sdk::{contract, contracterror, contractimpl, contracttype, panic_with_error, Address, Bytes, BytesN, Env, Vec};
+use soroban_sdk::{contract, contracterror, contractimpl, contracttype, panic_with_error, Address, Bytes, BytesN, Env, IntoVal, Vec};
 
 /// Bytes per stored blob part (under the 64 KiB ledger entry limit with room for the key).
 pub const BLOB_PART: u32 = 60_000;
@@ -50,6 +58,36 @@ pub enum Error {
     WrongBlob = 2,
     PartTooLarge = 3,
     TooManyParts = 4,
+}
+
+/// Keccak of each `BLOB_PART`-byte slice of each circuit's blob, in order (`python3
+/// tools/keccak.py fixtures/<circuit>.pqc 60000`). The test `part_digests_match_the_blobs`
+/// checks them against the blobs, whose Keccak is the pinned circuit digest.
+const SHIELD_PARTS: [&[u8; 64]; 1] = [b"92504eb73b56dade906b2bc961ecffb2bc615d2a959f386001a8aadee770e217"];
+const TRANSFER_PARTS: [&[u8; 64]; 2] = [
+    b"fb7853a21ffd9301024f0c5d3cb7b6d38e842039eab5244103d8b0a908da804b",
+    b"32353c041fabd75c4d4948ca1a1599c5eab10088c9a8de64aedffe748b8d4eea",
+];
+const UNSHIELD_PARTS: [&[u8; 64]; 2] = [
+    b"2af8ac1822d0d8e15028abd9c0de272c8c0f2a04865abe7c3a5a499a6c757474",
+    b"2da177d2071bb4a634305d5c74d0d24de23721d492089ee1eeb196e90c922da8",
+];
+
+pub fn part_digests(c: Circuit) -> &'static [&'static [u8; 64]] {
+    match c {
+        Circuit::Shield => &SHIELD_PARTS,
+        Circuit::Transfer => &TRANSFER_PARTS,
+        Circuit::Unshield => &UNSHIELD_PARTS,
+    }
+}
+
+fn unhex(h: &[u8; 64]) -> [u8; 32] {
+    let v = |c: u8| if c <= b'9' { c - b'0' } else { c - b'a' + 10 };
+    let mut o = [0u8; 32];
+    for i in 0..32 {
+        o[i] = (v(h[2 * i]) << 4) | v(h[2 * i + 1]);
+    }
+    o
 }
 
 struct HostKeccak<'a>(&'a Env);
@@ -94,7 +132,10 @@ fn check(env: &Env, proof: &Bytes, public_inputs: &Vec<BytesN<32>>) -> bool {
     let mut blob = vec![0u8; c.blob_len()];
     let mut off = 0usize;
     for i in 0..parts_of(c) {
-        let part: Bytes = env.storage().persistent().get(&Key::Blob(i)).unwrap();
+        let part: Bytes = match env.storage().persistent().get(&Key::Blob(i)) {
+            Some(p) => p,
+            None => return false,
+        };
         let n = part.len() as usize;
         part.copy_into_slice(&mut blob[off..off + n]);
         off += n;
@@ -110,22 +151,36 @@ pub struct PqVerifier;
 
 #[contractimpl]
 impl PqVerifier {
-    /// `circuit`: 1 shield, 2 transfer, 3 unshield. `blob`: that circuit's blob, whose Keccak
-    /// must be the pinned digest.
-    pub fn __constructor(env: Env, circuit: u32, blob: Bytes) {
-        let c = Circuit::from_id(circuit).unwrap_or_else(|| panic_with_error!(&env, Error::UnknownCircuit));
-        if blob.len() as usize != c.blob_len() || env.crypto().keccak256(&blob).to_array() != c.digest() {
-            panic_with_error!(&env, Error::WrongBlob);
-        }
-        let store = env.storage().persistent();
-        for i in 0..parts_of(c) {
-            let end = ((i + 1) * BLOB_PART).min(blob.len());
-            let key = Key::Blob(i);
-            store.set(&key, &blob.slice(i * BLOB_PART..end));
-            store.extend_ttl(&key, KEEP_THRESHOLD, KEEP_TTL);
+    /// `circuit`: 1 shield, 2 transfer, 3 unshield. The blob comes next, part by part, with
+    /// `load`.
+    pub fn __constructor(env: Env, circuit: u32) {
+        if Circuit::from_id(circuit).is_none() {
+            panic_with_error!(&env, Error::UnknownCircuit);
         }
         env.storage().instance().set(&Key::Circuit, &circuit);
         env.storage().instance().extend_ttl(KEEP_THRESHOLD, KEEP_TTL);
+    }
+
+    /// Write part `index` of the circuit blob. Anyone can call it; the part must be the exact
+    /// slice whose Keccak is compiled in, so a part only ever holds its one right value.
+    pub fn load(env: Env, index: u32, part: Bytes) {
+        let c = circuit(&env);
+        if index >= parts_of(c) {
+            panic_with_error!(&env, Error::TooManyParts);
+        }
+        let len = (c.blob_len() as u32 - index * BLOB_PART).min(BLOB_PART);
+        if part.len() != len || env.crypto().keccak256(&part).to_array() != unhex(part_digests(c)[index as usize]) {
+            panic_with_error!(&env, Error::WrongBlob);
+        }
+        let key = Key::Blob(index);
+        env.storage().persistent().set(&key, &part);
+        env.storage().persistent().extend_ttl(&key, KEEP_THRESHOLD, KEEP_TTL);
+    }
+
+    /// True once every part of the blob is in (`verify` refuses before).
+    pub fn ready(env: Env) -> bool {
+        let c = circuit(&env);
+        (0..parts_of(c)).all(|i| env.storage().persistent().has(&Key::Blob(i)))
     }
 
     /// Which circuit this instance checks (1 shield, 2 transfer, 3 unshield).
@@ -140,11 +195,13 @@ impl PqVerifier {
     }
 
     /// Write part `index` of the proof whose Keccak is `proof_hash`, for `sender` only.
+    /// `sender` authorizes (proof_hash, index, Keccak of part).
     pub fn stage(env: Env, sender: Address, proof_hash: BytesN<32>, index: u32, part: Bytes) {
-        sender.require_auth();
         if part.len() > MAX_PART {
             panic_with_error!(&env, Error::PartTooLarge);
         }
+        let part_hash = env.crypto().keccak256(&part).to_bytes();
+        sender.require_auth_for_args((proof_hash.clone(), index, part_hash).into_val(&env));
         if index >= 4 {
             panic_with_error!(&env, Error::TooManyParts);
         }
@@ -156,9 +213,10 @@ impl PqVerifier {
 
     /// Join `sender`'s staged parts `0..parts` for `proof_hash` with `tail`, and verify the
     /// result if (and only if) it hashes to `proof_hash`. The staged parts are removed either
-    /// way once they were all present.
+    /// way once they were all present. `sender` authorizes (proof_hash, parts, public_inputs);
+    /// the tail is bound by `proof_hash`.
     pub fn verify_staged(env: Env, sender: Address, proof_hash: BytesN<32>, parts: u32, tail: Bytes, public_inputs: Vec<BytesN<32>>) -> bool {
-        sender.require_auth();
+        sender.require_auth_for_args((proof_hash.clone(), parts, public_inputs.clone()).into_val(&env));
         if parts > 4 {
             return false;
         }
@@ -181,12 +239,15 @@ impl PqVerifier {
         check(&env, &proof, &public_inputs)
     }
 
-    /// Extend the TTL of the instance, the code and the blob (anyone can pay for it).
+    /// Extend the TTL of the instance and the blob (anyone can pay for it).
     pub fn keep(env: Env) {
         env.storage().instance().extend_ttl(KEEP_THRESHOLD, KEEP_TTL);
         let c = circuit(&env);
         for i in 0..parts_of(c) {
-            env.storage().persistent().extend_ttl(&Key::Blob(i), KEEP_THRESHOLD, KEEP_TTL);
+            let key = Key::Blob(i);
+            if env.storage().persistent().has(&key) {
+                env.storage().persistent().extend_ttl(&key, KEEP_THRESHOLD, KEEP_TTL);
+            }
         }
     }
 }

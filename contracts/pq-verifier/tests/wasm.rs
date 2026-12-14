@@ -4,9 +4,9 @@
 //! Run `make test` (or build the wasm first): `cargo test -p gloam-pq-verifier --release -- --nocapture`.
 
 use sha3::{Digest, Keccak256};
-use soroban_sdk::testutils::Address as _;
+use soroban_sdk::testutils::{Address as _, AuthorizedFunction};
 use soroban_sdk::xdr::ContractCostType;
-use soroban_sdk::{Address, Bytes, BytesN, Env, Vec};
+use soroban_sdk::{Address, Bytes, BytesN, Env, IntoVal, Symbol, Val, Vec};
 
 mod pq {
     soroban_sdk::contractimport!(file = "../../target/wasm32v1-none/release/gloam_pq_verifier.wasm");
@@ -27,10 +27,17 @@ struct Case {
 
 const CASES: [Case; 3] = [Case { id: 1, name: "shield" }, Case { id: 2, name: "transfer" }, Case { id: 3, name: "unshield" }];
 
+const BLOB_PART: usize = 60_000;
+
+/// Deploy, then load the blob part by part (one transaction each on the network).
 fn deploy(env: &Env, c: &Case) -> pq::Client<'static> {
-    let blob = Bytes::from_slice(env, &fixture(c.name, "pqc"));
-    let id = env.register(pq::WASM, (c.id, blob));
-    pq::Client::new(env, &id)
+    let id = env.register(pq::WASM, (c.id,));
+    let client = pq::Client::new(env, &id);
+    for (i, part) in fixture(c.name, "pqc").chunks(BLOB_PART).enumerate() {
+        client.load(&(i as u32), &Bytes::from_slice(env, part));
+    }
+    assert!(client.ready());
+    client
 }
 
 fn pubs(env: &Env, c: &Case) -> Vec<BytesN<32>> {
@@ -65,18 +72,58 @@ fn report(env: &Env, label: &str) -> i64 {
 }
 
 #[test]
-fn deploy_checks_the_blob() {
-    let env = Env::default();
+fn part_digests_match_the_blobs() {
     for c in &CASES {
-        let mut blob = fixture(c.name, "pqc");
-        blob[40] ^= 1;
-        let b = Bytes::from_slice(&env, &blob);
-        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| env.register(pq::WASM, (c.id, b.clone()))));
-        assert!(r.is_err(), "{} deployed with a changed blob", c.name);
+        let blob = fixture(c.name, "pqc");
+        let circuit = gloam_pq_verify::Circuit::from_id(c.id).unwrap();
+        assert_eq!(keccak(&blob), circuit.digest(), "{} blob", c.name);
+        assert_eq!(blob.len(), circuit.blob_len());
+        let digests = gloam_pq_verifier::part_digests(circuit);
+        let parts: std::vec::Vec<&[u8]> = blob.chunks(BLOB_PART).collect();
+        assert_eq!(parts.len(), digests.len());
+        for (p, d) in parts.iter().zip(digests) {
+            assert_eq!(hex(&keccak(p)), std::str::from_utf8(&d[..]).unwrap(), "{} part", c.name);
+        }
     }
-    // the right blob for the wrong circuit
-    let b = Bytes::from_slice(&env, &fixture("shield", "pqc"));
-    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| env.register(pq::WASM, (2u32, b.clone()))));
+}
+
+fn hex(b: &[u8]) -> String {
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+#[test]
+fn load_takes_only_the_pinned_parts() {
+    let env = Env::default();
+    env.cost_estimate().disable_resource_limits();
+    let c = &CASES[1];
+    let id = env.register(pq::WASM, (c.id,));
+    let client = pq::Client::new(&env, &id);
+    let blob = fixture(c.name, "pqc");
+    let parts: std::vec::Vec<&[u8]> = blob.chunks(BLOB_PART).collect();
+    let proof = Bytes::from_slice(&env, &fixture(c.name, "proof"));
+    // nothing verifies before the blob is in
+    assert!(!client.ready());
+    assert!(!client.verify(&proof, &pubs(&env, c)));
+    // a changed byte, the wrong index, a short part, another circuit's part, an index past the end
+    let mut bad = parts[0].to_vec();
+    bad[40] ^= 1;
+    assert!(client.try_load(&0, &Bytes::from_slice(&env, &bad)).is_err());
+    assert!(client.try_load(&1, &Bytes::from_slice(&env, parts[0])).is_err());
+    assert!(client.try_load(&0, &Bytes::from_slice(&env, &parts[0][..1000])).is_err());
+    assert!(client.try_load(&0, &Bytes::from_slice(&env, &fixture("unshield", "pqc")[..BLOB_PART])).is_err());
+    assert!(client.try_load(&2, &Bytes::from_slice(&env, parts[1])).is_err());
+    // half loaded: still refuses
+    client.load(&0, &Bytes::from_slice(&env, parts[0]));
+    assert!(!client.ready());
+    assert!(!client.verify(&proof, &pubs(&env, c)));
+    // loading a right part again is harmless
+    client.load(&0, &Bytes::from_slice(&env, parts[0]));
+    client.load(&1, &Bytes::from_slice(&env, parts[1]));
+    report(&env, "transfer load part 1");
+    assert!(client.ready());
+    assert!(client.verify(&proof, &pubs(&env, c)));
+    // an unknown circuit does not deploy
+    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| env.register(pq::WASM, (4u32,))));
     assert!(r.is_err());
 }
 
@@ -85,7 +132,7 @@ fn shield_verifies_in_one_call() {
     let env = Env::default();
     let c = &CASES[0];
     let client = deploy(&env, c);
-    report(&env, "shield deploy (blob 54,464 B)");
+    report(&env, "shield load (blob 54,464 B)");
     for ext in ["proof", "proof2"] {
         let proof = Bytes::from_slice(&env, &fixture(c.name, ext));
         assert!(client.verify(&proof, &pubs(&env, c)));
@@ -216,8 +263,30 @@ fn staged_parts_cannot_be_hijacked() {
     assert!(!client.verify_staged(&bob, &hash, &1, &tail, &pubs(&env, c)));
     // Alice's own parts are intact and verify
     assert!(client.verify_staged(&alice, &hash, &1, &tail, &pubs(&env, c)));
-    // only the sender can call verify_staged: the recorded auth is Alice's
+    // only the sender can call verify_staged: the recorded auth is Alice's, over the proof
+    // hash, the part count and the public inputs (not the tail)
     let auths = env.auths();
     assert_eq!(auths.len(), 1);
     assert_eq!(auths[0].0, alice);
+    let want: Vec<Val> = (hash.clone(), 1u32, pubs(&env, c)).into_val(&env);
+    match &auths[0].1.function {
+        AuthorizedFunction::Contract((addr, f, args)) => {
+            assert_eq!(addr, &client.address);
+            assert_eq!(f, &Symbol::new(&env, "verify_staged"));
+            assert_eq!(args, &want);
+        }
+        _ => panic!("unexpected auth"),
+    }
+    // and stage is authorized over the part's Keccak, not the part
+    client.stage(&alice, &hash, &0, &part);
+    let auths = env.auths();
+    let part_hash = BytesN::from_array(&env, &keccak(&proof[..cut]));
+    let want: Vec<Val> = (hash.clone(), 0u32, part_hash).into_val(&env);
+    match &auths[0].1.function {
+        AuthorizedFunction::Contract((_, f, args)) => {
+            assert_eq!(f, &Symbol::new(&env, "stage"));
+            assert_eq!(args, &want);
+        }
+        _ => panic!("unexpected auth"),
+    }
 }
