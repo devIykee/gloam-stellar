@@ -1,0 +1,16 @@
+[workspace]
+resolver = "2"
+members = ["crates/gloam-pq-verify", "contracts/pq-verifier"]
+
+[profile.release]
+opt-level = 3
+overflow-checks = false
+debug = 0
+strip = "symbols"
+debug-assertions = false
+panic = "abort"
+codegen-units = 1
+lto = true
+
+[profile.test]
+opt-level = 3

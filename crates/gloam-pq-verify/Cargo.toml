@@ -1,0 +1,16 @@
+[package]
+name = "gloam-pq-verify"
+version = "0.1.0"
+edition = "2021"
+description = "no_std verifier for gloam-pq v1 post-quantum proofs, for Soroban and any wasm host"
+license = "MIT"
+publish = false
+
+[dependencies]
+
+[dev-dependencies]
+ark-ff = { version = "0.5", default-features = false }
+ark-bn254 = { version = "0.5", default-features = false, features = ["scalar_field"] }
+sha3 = { version = "0.10", default-features = false }
+rand_chacha = { version = "0.3", default-features = false }
+rand_core = { version = "0.6", default-features = false }
