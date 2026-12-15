@@ -1,0 +1,19 @@
+[package]
+name = "gloam-vault"
+version = "0.1.0"
+edition = "2021"
+description = "Gloam's private-payments vault on Soroban: shield, private send and cash out with post-quantum proofs"
+license = "MIT"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+doctest = false
+
+[dependencies]
+soroban-sdk = { version = "30.0.0", features = ["hazmat-crypto"] }
+
+[dev-dependencies]
+soroban-sdk = { version = "30.0.0", features = ["hazmat-crypto", "testutils"] }
+sha3 = { version = "0.10", default-features = false }
+serde_json = "1"

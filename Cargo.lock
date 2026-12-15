@@ -859,6 +859,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "gloam-vault"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "sha3",
+ "soroban-sdk",
+]
+
+[[package]]
 name = "group"
 version = "0.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

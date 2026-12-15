@@ -108,3 +108,32 @@ fn verifier_phases() {
         println!("  total {prev}");
     }
 }
+
+#[test]
+fn poseidon_costs() {
+    // chained from zero: the first two outputs are the tree's zeros[1] and zeros[2]
+    let env = Env::default();
+    env.cost_estimate().disable_resource_limits();
+    let id = env.register(b::WASM, ());
+    let c = b::Client::new(&env, &id);
+    let z1 = soroban_sdk::U256::from_be_bytes(&env, &soroban_sdk::Bytes::from_slice(&env, &hex32("2098f5fb9e239eab3ceac3f27b81e481dc3124d55ffed523a839ee8446b64864")));
+    assert_eq!(c.poseidon_host(&1), z1);
+    assert_eq!(c.poseidon_wasm(&1).to_array(), hex32("2098f5fb9e239eab3ceac3f27b81e481dc3124d55ffed523a839ee8446b64864"));
+    per_op("Poseidon(a, b), host permutation", 40, |c, n| {
+        c.poseidon_host(&n);
+    });
+    per_op("Poseidon parameters as host objects (once per call)", 5, |c, n| {
+        c.poseidon_setup(&n);
+    });
+    per_op("Poseidon(a, b), wasm", 10, |c, n| {
+        c.poseidon_wasm(&n);
+    });
+}
+
+fn hex32(h: &str) -> [u8; 32] {
+    let mut o = [0u8; 32];
+    for i in 0..32 {
+        o[i] = u8::from_str_radix(&h[2 * i..2 * i + 2], 16).unwrap();
+    }
+    o
+}

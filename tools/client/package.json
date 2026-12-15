@@ -1,0 +1,20 @@
+{
+  "name": "gloam-stellar-client",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Builds Gloam's post-quantum proofs and drives the Stellar vault: shield, private send, cash out",
+  "license": "MIT",
+  "type": "module",
+  "engines": { "node": ">=24" },
+  "scripts": {
+    "test": "node --test src/*.test.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@stellar/stellar-sdk": "17.5.0"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "typescript": "^5.9.0"
+  }
+}

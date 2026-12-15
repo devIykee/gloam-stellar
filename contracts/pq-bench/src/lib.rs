@@ -7,7 +7,34 @@ extern crate alloc;
 
 use gloam_pq_verify::field::{horner, Fr, Raw};
 use soroban_sdk::crypto::bn254::Bn254Fr;
-use soroban_sdk::{contract, contractimpl, Bytes, BytesN, Env, Val, Vec as SVec};
+use soroban_sdk::{contract, contractimpl, Bytes, BytesN, Env, Val, Vec as SVec, U256};
+
+// The vault's Poseidon (host permutation with circomlib's constants), for its cost.
+#[path = "../../gloam-vault/src/poseidon_consts.rs"]
+mod poseidon_consts;
+#[path = "../../gloam-vault/src/poseidon.rs"]
+mod poseidon;
+
+/// The same Poseidon(a, b) in wasm with the verifier's field arithmetic, for comparison.
+fn wasm_poseidon(rc: &[Fr], mds: &[Fr; 9], a: Fr, b: Fr) -> Fr {
+    let (rf, rp) = (poseidon_consts::ROUNDS_F as usize, poseidon_consts::ROUNDS_P as usize);
+    let mut s = [Fr::ZERO, a, b];
+    for r in 0..rf + rp {
+        for i in 0..3 {
+            s[i] = s[i].add(&rc[3 * r + i]);
+        }
+        let full = r < rf / 2 || r >= rf / 2 + rp;
+        for i in 0..(if full { 3 } else { 1 }) {
+            let x2 = s[i].square();
+            s[i] = x2.square().mul(&s[i]);
+        }
+        let t = s;
+        for i in 0..3 {
+            s[i] = mds[3 * i].mul_add(&t[0], &mds[3 * i + 1].mul_add(&t[1], &mds[3 * i + 2].mul(&t[2])));
+        }
+    }
+    s[0]
+}
 
 // The raw host function behind Bn254Fr multiplication (module "c", export "u" in env.json):
 // two U256Val in, one U256Val out, without the SDK's re-check that the result is below r.
@@ -246,5 +273,40 @@ impl Bench {
         let k = 32.min(buf.len());
         out[..k].copy_from_slice(&buf[..k]);
         BytesN::from_array(&env, &out)
+    }
+
+    /// `n` chained Poseidon(a, b) on the host permutation (parameters built once).
+    pub fn poseidon_host(env: Env, n: u32) -> U256 {
+        let p = poseidon::Poseidon::new(&env);
+        let mut a = U256::from_u32(&env, 0);
+        let b = U256::from_u32(&env, 0);
+        for _ in 0..n {
+            a = p.hash(&a, &b);
+        }
+        a
+    }
+
+    /// Building the host parameters (204 U256 objects) `n` times.
+    pub fn poseidon_setup(env: Env, n: u32) -> u32 {
+        let mut k = 0;
+        for _ in 0..n {
+            let _p = poseidon::Poseidon::new(&env);
+            k += 1;
+        }
+        k
+    }
+
+    /// `n` chained Poseidon(a, b) in wasm.
+    pub fn poseidon_wasm(env: Env, n: u32) -> BytesN<32> {
+        let rc: alloc::vec::Vec<Fr> = poseidon_consts::RC.iter().map(|w| Fr::from_be(w).unwrap()).collect();
+        let mut mds = [Fr::ZERO; 9];
+        for i in 0..9 {
+            mds[i] = Fr::from_be(&poseidon_consts::MDS[i]).unwrap();
+        }
+        let mut a = Fr::ZERO;
+        for _ in 0..n {
+            a = wasm_poseidon(&rc, &mds, a, Fr::ZERO);
+        }
+        BytesN::from_array(&env, &a.to_be())
     }
 }

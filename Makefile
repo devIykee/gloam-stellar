@@ -1,9 +1,10 @@
-.PHONY: build test costs bench counts fees kernels testnet
+.PHONY: build test costs vault-costs vault-fixtures client-test bench counts fees kernels poseidon testnet vault-testnet
 
 # The contract tests load the built wasm (contractimport), so build first.
 build:
 	stellar contract build --package gloam-pq-verifier
 	stellar contract build --package gloam-pq-bench
+	stellar contract build --package gloam-vault
 
 test: build
 	cargo test --release -- --test-threads 1
@@ -11,6 +12,18 @@ test: build
 # Per-circuit cost, staged flow and tamper tests against the wasm, with the numbers printed.
 costs: build
 	cargo test --release -p gloam-pq-verifier --test wasm -- --nocapture --test-threads 1
+
+# The vault's flows and refusals on real proofs, with each path's cost printed.
+vault-costs: build
+	cargo test --release -p gloam-vault -- --nocapture --test-threads 1
+
+# Real proofs for the vault tests, for the addresses the test environment gives (needs Node 24).
+vault-fixtures: build
+	cargo test --release -p gloam-vault --test vault write_setup -- --ignored
+	cd tools/client && npm ci && node src/fixtures.ts
+
+client-test:
+	cd tools/client && npm ci && npm test
 
 # Host functions versus wasm, and the cost of each verifier phase.
 bench: build
@@ -26,6 +39,14 @@ fees:
 kernels:
 	python3 tools/gen_mont.py > crates/gloam-pq-verify/src/mont.rs
 
+# circomlib's Poseidon constants for the vault (Rust) and the client (TypeScript).
+poseidon:
+	python3 tools/poseidon_params.py
+
 # Deploy on testnet and verify the real proofs there (throwaway identity, testnet only).
 testnet: build
 	tools/testnet.sh
+
+# Deploy the vault on testnet and run shield, private send and cash out with real proofs.
+vault-testnet: build
+	cd tools/client && npm ci && node src/cli.ts testnet
