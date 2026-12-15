@@ -4,3 +4,8 @@
 .stellar
 test_snapshots
 *.local.*
+
+# testnet records: keep the summary, hashes and fees; the envelopes are large and refetchable
+testnet/*.envelope.json
+testnet/*.xdr
+testnet/*.out

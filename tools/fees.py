@@ -56,16 +56,34 @@ print(f"settings {settings}; live Soroban state {state_size:,} B; rent {rent_fee
 def show(label, fee):
     print(f"  {label:<58} {fee:>9,} stroops  {fee / XLM:.4f} XLM")
 
-# Measured: instructions from the Soroban test host (mainnet limits), sizes from the fixtures.
-# Transaction envelope overhead (footprint, auth, signature, args) taken as 1,500 bytes.
-OVER = 1_500
-shield = resource_fee(177_416_433, 60_960 + OVER)
+# Measured on testnet (tools/testnet.sh, testnet/summary.json): instructions and sizes as the
+# transactions declared them after simulation. Staging cuts the proof so the tail is 120,000 B.
+shield = resource_fee(188_749_783, 61_504)
 show("shield: verify (one transaction)", shield)
 
-for name, proof, cpu in [("transfer", 152_800, 294_978_634), ("unshield", 150_528, 290_422_876)]:
-    for first in (64_000, proof - 120_000):
-        stage = resource_fee(400_000, first + OVER, write_entries=1, write_bytes=first + 252) + temp_rent(first + 252, ttl)
-        tail = resource_fee(cpu, proof - first + OVER, write_entries=1)
-        show(f"{name}: stage {first:,} B", stage)
-        show(f"{name}: verify_staged with {proof - first:,} B", tail)
-        show(f"{name}: both", stage + tail)
+for name, first, stage_cpu, stage_tx, stage_write, cpu, tail_tx in [
+    ("transfer", 32_800, 3_290_272, 33_544, 32_984, 316_022_325, 121_216),
+    ("unshield", 30_528, 3_098_253, 31_272, 30_712, 311_296_030, 121_296),
+]:
+    stage = resource_fee(stage_cpu, stage_tx, write_entries=1, write_bytes=stage_write) + temp_rent(stage_write, ttl)
+    tail = resource_fee(cpu, tail_tx, write_entries=1)
+    show(f"{name}: stage {first:,} B", stage)
+    show(f"{name}: verify_staged with 120,000 B", tail)
+    show(f"{name}: both", stage + tail)
+
+# Keeping the verifiers: persistent rent, prepaid at deploy for KEEP_TTL ledgers (about 174
+# days) and again by keep(). The blobs are rented at their size. The code is rented at more
+# than its 78,581 wasm bytes: on testnet its rent matched an entry of about 641,400 bytes
+# (Soroban counts the parsed module's memory), set against a blob part's rent in the same hour.
+KEEP_TTL = 3_000_000
+BLOBS = 54_464 + 100_672 + 103_168
+CODE_RENT_BYTES = 641_400
+
+def persistent_rent(entry_bytes, ledgers):
+    return math.ceil(entry_bytes * rent_fee_1kb() * ledgers / (1024 * I("persistent_rent_rate_denominator")))
+
+code = persistent_rent(CODE_RENT_BYTES, KEEP_TTL)
+blobs = persistent_rent(BLOBS, KEEP_TTL)
+show(f"keep the code {KEEP_TTL:,} ledgers (one copy for all three)", code)
+show(f"keep the three blobs {KEEP_TTL:,} ledgers", blobs)
+show("per day, code and blobs", round((code + blobs) * 17_280 / KEEP_TTL))

@@ -1,4 +1,4 @@
-.PHONY: build test costs bench counts fees kernels
+.PHONY: build test costs bench counts fees kernels testnet
 
 # The contract tests load the built wasm (contractimport), so build first.
 build:
@@ -25,3 +25,7 @@ fees:
 
 kernels:
 	python3 tools/gen_mont.py > crates/gloam-pq-verify/src/mont.rs
+
+# Deploy on testnet and verify the real proofs there (throwaway identity, testnet only).
+testnet: build
+	tools/testnet.sh

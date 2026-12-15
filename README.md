@@ -1,0 +1,144 @@
+# gloam-stellar
+
+Gloam's post-quantum proofs (gloam-pq v1) verified on Stellar (Soroban). Phase 1 of bringing
+the post-quantum vaults to Stellar: a working verifier contract, measured against the live
+network limits, with real proofs from `packages/pq-prover` in the Gloam monorepo.
+
+Status: prototype, running on Stellar testnet. Not audited, not on mainnet.
+
+## Result
+
+Every circuit verifies inside one transaction's 400,000,000-instruction limit, on testnet.
+Shield proofs fit one transaction. Transfer and unshield proofs are larger than the
+132,096-byte transaction size limit, so they take two: the first stages the start of the
+proof, the second sends the last 120,000 bytes and verifies.
+
+| Circuit  | Proof     | Instructions (testnet)      | Test host | Memory | Transactions | Mainnet fee |
+|----------|-----------|-----------------------------|-----------|--------|--------------|-------------|
+| shield   | 60,960 B  | 188.7M (47% of 400M)        | 177.4M    | 2.0 MB | 1            | 0.019 XLM   |
+| transfer | 152,800 B | 3.3M, then 316.0M (79%)     | 295.0M    | 2.8 MB | 2            | 0.068 XLM   |
+| unshield | 150,528 B | 3.1M, then 311.3M (78%)     | 290.4M    | 2.8 MB | 2            | 0.066 XLM   |
+
+"Instructions (testnet)" is what each transaction declared after simulation on testnet, where
+all three returned true (below). "Test host" is the same wasm under soroban-env-host 30.0.1
+with the mainnet limits, which also gives memory (limit 41.9 MB). The network figure is 6 to 7
+percent higher. Mainnet fees come from `tools/fees.py` with the live mainnet settings and the
+testnet sizes; they match what testnet charged for the same transactions, apart from rent,
+which is about 30 percent of testnet's on mainnet today. The inclusion fee (100 stroops, more
+under surge pricing) comes on top. Most of a fee is the per-KiB charge for transaction size
+and history, then CPU, then rent on the staged part.
+
+The limit that decides the design is transaction size, then CPU. Ledger entry size (64 KiB),
+reads, writes, events and memory are far from their limits. Per ledger (about every 5
+seconds) Soroban runs 3 clusters of at most 580M instructions each and 864,000 bytes of
+transactions. A 316M verify_staged leaves no room for a second one in its cluster, so a ledger
+holds at most 3 transfer or unshield verifications, or 9 shield verifications, and that is the
+whole network's Soroban capacity, shared with everyone else.
+
+## Testnet
+
+`tools/testnet.sh` deploys the three verifiers with a throwaway friendbot-funded identity,
+loads the blobs, and sends the real proofs; `testnet/summary.json` has every transaction.
+
+| Contract | Address |
+|----------|---------|
+| shield   | `CBOGOFKXQBURSPNLBACTZF574DZAYPNARHBGO3ELTG3SRJ6AF32MBDEH` |
+| transfer | `CCSQD2FCI7L4NGYRWWW6KCOWRG3LY6JFM6UXAFCB7GENR47NDLMGRXCC` |
+| unshield | `CBAFEO2BFYLELHBOIM6JS4LYNDVBAPN74GTOTIDO4E6FHONVGM5VTDZL` |
+
+| Transaction | Size | Fee charged | Hash |
+|-------------|------|-------------|------|
+| shield verify | 61,504 B | 0.0191 XLM | `2a3633e904ddba49a074f335bafb3d9ac11a55b4c180650015a3266c630393db` |
+| transfer stage (32,800 B) | 33,544 B | 0.0849 XLM | `a145e10542d556f9f512c8a00790a1fdb6ba9c8d10a5e4630c861ccb2211691d` |
+| transfer verify_staged | 121,216 B | 0.0361 XLM | `1b46a46d8df3ea362d27335f785bb55b5d5db2725fc278713964535c5d5dbdb6` |
+| unshield stage (30,528 B) | 31,272 B | 0.0791 XLM | `95f6a44e0412c31c9ba2c3abf0371202bc5c79aa79093866528da88ba3353dcd` |
+| unshield verify_staged | 121,296 B | 0.0360 XLM | `fdcf6ff5cb5fda965a04e2aa409fec8164e4132dc97a6fecee0cb3d386d0c2ac` |
+
+Staging on testnet pays a day of temporary rent at testnet's rate (0.07 XLM of the 0.08).
+
+Keeping the verifiers costs rent. The code is shared by the three instances but is rented at
+about 641,400 bytes (Soroban counts the parsed module's memory), eight times its 78,581 wasm
+bytes. On testnet, renting the code for 3,000,000 ledgers (about 174 days) cost 511 XLM and the
+three blobs 206 XLM. At mainnet's rate that is about 155 and 62 XLM, about 1.25 XLM a day,
+paid by whoever calls `keep()`. A smaller module costs less rent.
+
+## How it fits
+
+Soroban runs contracts in a metered wasm interpreter that charges about one unit per
+executed instruction (four CPU instructions each), so the cost of the verifier is the number
+of wasm instructions it executes. A first straight port used 820M for shield. What brought
+it down:
+
+- Field arithmetic in wasm, not host calls. BN254 scalar field elements are nine 29-bit
+  limbs (products fit `i64.mul`, a whole column adds up in one `u64`), in generated
+  straight-line Montgomery code (`tools/gen_mont.py`). A multiplication costs about 3,800
+  CPU in wasm against 7,400 for the host's `bn254_fr_mul` (12,300 through the SDK), and
+  every host call also allocates about 400 bytes. Host Keccak is used: 4 to 7 times cheaper
+  than Keccak in wasm.
+- Sums of products reduce once per 35 products (unreduced 18-column accumulators), about
+  2,000 CPU per product.
+- Each query evaluates the 597-coefficient opening polynomial by baby and giant steps on
+  those sums (1.46M CPU per query, against 2.07M for Horner); powers of the root of unity
+  come from two small tables.
+- Field elements from the proof stay in plain form (no conversion), and the matrix rows of
+  the circuit blob use an index dot kernel.
+- Limbs are stored as `u32`, so copies stay inline instead of a byte-wise `memcpy`, and loop
+  strength reduction is off for the wasm build (`.cargo/config.toml`) so load offsets fold.
+
+Where the cost goes, transfer (from `make bench`): queries 191M (85 queries), matrix
+evaluation 54M, Merkle multiproof 15M, opening 9M, the rest under 4M.
+
+## The contracts
+
+`contracts/pq-verifier`: one instance per circuit, like the EVM vaults' verifiers.
+
+- `__constructor(circuit)`, then `load(index, part)` for each 60,000-byte part of the circuit
+  blob. Anyone can load a part; it is refused unless its Keccak is the one compiled in for
+  that part (slices of the blob whose Keccak is the circuit's pinned digest, checked by a
+  test). A part can only ever hold its one right value: no owner, no setter. `verify` refuses
+  until every part is in (`ready()`). The blob is not a constructor argument because a
+  deploy's authorization entry repeats the constructor arguments, which put the transfer and
+  unshield deploys over the transaction size limit on testnet.
+- `verify(proof, public_inputs) -> bool`.
+- `stage(sender, proof_hash, index, part)`: part at most 64,000 bytes, kept in temporary
+  storage under (sender, Keccak of the whole proof, index). The sender authorizes
+  (proof_hash, index, Keccak of the part).
+- `verify_staged(sender, proof_hash, parts, tail, public_inputs) -> bool`: joins the sender's
+  parts with the tail, removes the parts, and verifies only if the joined proof hashes to
+  `proof_hash`. The sender authorizes (proof_hash, parts, public_inputs); the tail is bound by
+  the hash. A part cannot be swapped and nobody can use or finish another sender's staged
+  proof. Authorizing the hashes rather than the bytes matters on the network: an
+  authorization entry carries its arguments, so authorizing the bytes would put them in the
+  transaction twice.
+- `keep()`: extends the TTL of the instance and blob.
+
+`contracts/pq-bench`: host functions against wasm for field operations and Keccak, and the
+cost of each verifier phase. Not for deployment.
+
+`crates/gloam-pq-verify`: the verifier itself, `no_std` with no dependencies; Keccak comes
+from the caller. Same checks in the same order as `verifier.rs` in `packages/pq-prover`.
+
+## Tests
+
+```
+make test     # builds the wasm, then all tests
+make costs    # per-circuit cost and the staged flow, numbers printed
+make bench    # host against wasm, cost per phase
+make fees     # fees from the live mainnet settings
+tools/testnet.sh          # deploy on testnet and verify the real proofs there
+```
+
+- Field arithmetic against arkworks (random and edge values, sums past the reduction limit).
+- Real proofs of all three circuits (two each) verify, natively and in the contract.
+- Refused: flipped bytes across the proof, wrong public inputs, public inputs and proof
+  elements that are not canonical (at or above the field order), wrong lengths, a wrong blob
+  at deploy.
+- Blob loading: only the pinned parts load (a changed byte, the wrong index, a short part,
+  another circuit's part are refused), and nothing verifies until every part is in.
+- Staging: two-transaction flow for transfer and unshield; another sender cannot write,
+  read or finish a staged proof, a swapped part is refused, and the authorized arguments are
+  the hashes and public inputs, not the proof bytes.
+
+`fixtures/` holds proofs made with `pq-cli fixtures` from the monorepo and the circuit blobs
+(their Keccak matches the pinned digests). `limits/` holds the network settings read from
+testnet and mainnet RPCs (`stellar network settings`).

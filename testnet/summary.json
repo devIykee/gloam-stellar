@@ -1,0 +1,156 @@
+[
+ {
+  "step": "upload",
+  "instructions": 67167421,
+  "disk_read_bytes": 0,
+  "write_bytes": 78684,
+  "tx_bytes": 78816,
+  "fee_charged": 206335671,
+  "non_refundable_resource_fee": 227371,
+  "refundable_resource_fee": 206108200,
+  "hash": "3cfd284e1b533c48478f88e23c40e83367b2c982b71020c85039b26bbb255023"
+ },
+ {
+  "step": "deploy-shield",
+  "instructions": 826145,
+  "disk_read_bytes": 0,
+  "write_bytes": 144,
+  "tx_bytes": 664,
+  "fee_charged": 4906828911,
+  "non_refundable_resource_fee": 3324,
+  "refundable_resource_fee": 4906825387,
+  "hash": "c8f341d6ad4a0a82e8ce4bedbee05023d7b4f5a09d5ec46fc492cfb5c4625700"
+ },
+ {
+  "step": "load-shield-0",
+  "instructions": 5099193,
+  "disk_read_bytes": 0,
+  "write_bytes": 54560,
+  "tx_bytes": 54880,
+  "fee_charged": 435080678,
+  "non_refundable_resource_fee": 146281,
+  "refundable_resource_fee": 434934297,
+  "hash": "9add40110b09ab6bcb57592e27adf1136f02fb3fe5c1df14e8418c12916c78bc"
+ },
+ {
+  "step": "deploy-transfer",
+  "instructions": 825366,
+  "disk_read_bytes": 0,
+  "write_bytes": 144,
+  "tx_bytes": 536,
+  "fee_charged": 1152711,
+  "non_refundable_resource_fee": 3324,
+  "refundable_resource_fee": 1149287,
+  "hash": "6c955514371e65d4d1eea16d357e53f57d999ce948a8b7fbfff914c4eeb19ddf"
+ },
+ {
+  "step": "load-transfer-0",
+  "instructions": 5566958,
+  "disk_read_bytes": 0,
+  "write_bytes": 60096,
+  "tx_bytes": 60416,
+  "fee_charged": 479226281,
+  "non_refundable_resource_fee": 160851,
+  "refundable_resource_fee": 479065330,
+  "hash": "516dbdbf146e74293ac836d986af83fbc1f7b2df04e405384df572782845dc54"
+ },
+ {
+  "step": "load-transfer-1",
+  "instructions": 3933603,
+  "disk_read_bytes": 0,
+  "write_bytes": 40768,
+  "tx_bytes": 41088,
+  "fee_charged": 325099438,
+  "non_refundable_resource_fee": 109985,
+  "refundable_resource_fee": 324989353,
+  "hash": "81b684664696519560021f49b7ce49f9edc62269d86eb189978b9954466c141e"
+ },
+ {
+  "step": "deploy-unshield",
+  "instructions": 825366,
+  "disk_read_bytes": 0,
+  "write_bytes": 144,
+  "tx_bytes": 536,
+  "fee_charged": 1152711,
+  "non_refundable_resource_fee": 3324,
+  "refundable_resource_fee": 1149287,
+  "hash": "203f4abb657164ee4973b755a106ecb5c77411bba56892ea6bc29726f17ed0f0"
+ },
+ {
+  "step": "load-unshield-0",
+  "instructions": 5567017,
+  "disk_read_bytes": 0,
+  "write_bytes": 60096,
+  "tx_bytes": 60416,
+  "fee_charged": 479516096,
+  "non_refundable_resource_fee": 160851,
+  "refundable_resource_fee": 479355145,
+  "hash": "33a2483dcc443527ca3f3b36e0864266d48dcadb60e44dde33d9fb33c8bbe425"
+ },
+ {
+  "step": "load-unshield-1",
+  "instructions": 4144352,
+  "disk_read_bytes": 0,
+  "write_bytes": 43264,
+  "tx_bytes": 43584,
+  "fee_charged": 345211877,
+  "non_refundable_resource_fee": 116553,
+  "refundable_resource_fee": 345095224,
+  "hash": "1d3f7a1dda863a34e4ec515218e20f8f400c180e48b10d5b197ab453d56d348c"
+ },
+ {
+  "step": "verify-shield",
+  "instructions": 188749783,
+  "disk_read_bytes": 0,
+  "write_bytes": 0,
+  "tx_bytes": 61504,
+  "fee_charged": 191400,
+  "non_refundable_resource_fee": 191280,
+  "refundable_resource_fee": 20,
+  "hash": "2a3633e904ddba49a074f335bafb3d9ac11a55b4c180650015a3266c630393db"
+ },
+ {
+  "step": "stage-transfer",
+  "instructions": 3290272,
+  "disk_read_bytes": 0,
+  "write_bytes": 32984,
+  "tx_bytes": 33544,
+  "fee_charged": 849167,
+  "non_refundable_resource_fee": 90026,
+  "refundable_resource_fee": 759041,
+  "hash": "a145e10542d556f9f512c8a00790a1fdb6ba9c8d10a5e4630c861ccb2211691d"
+ },
+ {
+  "step": "verify-staged-transfer",
+  "instructions": 316022325,
+  "disk_read_bytes": 0,
+  "write_bytes": 0,
+  "tx_bytes": 121216,
+  "fee_charged": 360986,
+  "non_refundable_resource_fee": 360866,
+  "refundable_resource_fee": 20,
+  "hash": "1b46a46d8df3ea362d27335f785bb55b5d5db2725fc278713964535c5d5dbdb6"
+ },
+ {
+  "step": "stage-unshield",
+  "instructions": 3098253,
+  "disk_read_bytes": 0,
+  "write_bytes": 30712,
+  "tx_bytes": 31272,
+  "fee_charged": 790991,
+  "non_refundable_resource_fee": 84046,
+  "refundable_resource_fee": 706845,
+  "hash": "95f6a44e0412c31c9ba2c3abf0371202bc5c79aa79093866528da88ba3353dcd"
+ },
+ {
+  "step": "verify-staged-unshield",
+  "instructions": 311296030,
+  "disk_read_bytes": 0,
+  "write_bytes": 0,
+  "tx_bytes": 121296,
+  "fee_charged": 359741,
+  "non_refundable_resource_fee": 359621,
+  "refundable_resource_fee": 20,
+  "hash": "fdcf6ff5cb5fda965a04e2aa409fec8164e4132dc97a6fecee0cb3d386d0c2ac"
+ }
+]
