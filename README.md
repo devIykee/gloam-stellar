@@ -47,14 +47,48 @@ The client rebuilds the tree from events and verifies every resulting root.
 Encrypted memos use the Gloam SDK receive-key format, including its post-quantum
 hybrid when the recipient supplies that key type.
 
+## How to run
+
+For developers building confidential stablecoin payments, this repository provides
+Soroban contracts and a command-line reference client. There is no Stellar web or
+phone interface yet. See [SUBMISSION.md](SUBMISSION.md) for the hackathon scope,
+evidence and work that predates the event.
+
+Install Git, Make, Node.js 24, Rust (via rustup), and the Stellar CLI. The clean-clone
+check on 16 December used Node 24.11.1, Rust 1.97.1 and Stellar CLI 30.0.1. Add the
+contract target with `rustup target add wasm32v1-none`. No API key, wallet seed or
+`.env` file is required. Builds need internet access for Cargo/npm dependencies;
+the live demo also uses Stellar testnet RPC, Friendbot, the testnet USDC market
+and hash-pinned prover artifacts hosted by Gloam.
+
 ```sh
+git clone --branch pq-verifier https://github.com/gloamtrade/gloam-stellar.git
+cd gloam-stellar
 make test
 cd tools/client
 npm ci
 npm test
 npm run typecheck
-node src/cli.ts testnet usdc
-node src/cli.ts testnet xlm
+cd ../..
+```
+
+From the repository root, one command builds the contracts, installs client
+dependencies and runs the complete USDC demo on Stellar testnet:
+
+```sh
+make vault-testnet
+```
+
+Expected result: shield 1 USDC, privately send 0.6 with 0.4 change, decrypt the
+recipient message, cash out both notes, collect the fees and assert an empty
+vault. The CLI writes public transaction receipts and a `status: "complete"`
+manifest under `testnet/vault/<timestamp>/`. It creates fresh accounts and a new
+vault for each run; it never uses an existing wallet. This broadcasts testnet
+transactions. Network or funding failures fail the command instead of simulating
+success. To run the same flow with XLM after setup:
+
+```sh
+node tools/client/src/cli.ts testnet xlm
 ```
 
 The client pins downloaded prover artifacts by SHA-256. Set `GLOAM_ARTIFACTS_DIR`

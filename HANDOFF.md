@@ -39,3 +39,20 @@ and external review remain outstanding.
 The phone's current-vault workaround is a separate job: split a payment across
 several independent notes, preserve part metadata, and persist/reconcile the run
 across app restarts. Merely looping the current send function is insufficient.
+
+## Submission readiness check, 16 December
+
+Codex cloned public `origin/pq-verifier` at `c6d117d` into a fresh temporary
+folder. `make test` passed 41 Rust tests with one fixture helper ignored;
+`npm ci`, six client tests and typecheck passed on Node 24.11.1, Rust 1.97.1,
+Stellar CLI 30.0.1. A fresh CLI USDC testnet run completed all assertions, including
+both cash-outs and empty vault; public records are in
+`testnet/vault/2026-12-16T10-23-54-309Z/`. No user secrets or wallet were used.
+The previous two-input settlement also returned SUCCESS from live testnet RPC.
+
+README now has prerequisites and a one-command demo. `SUBMISSION.md` contains
+the draft entry, judge evidence, inherited-work disclosure and remaining limits.
+The official Full Orbit rules require public code, verifiable Stellar execution
+and reproducibility; a video is optional. Deadline: 29 December, 20:00 UTC.
+Technical evidence is ready; Duke still needs to register/submit the BUIDL and
+confirm team/eligibility details. No submission or social post was sent.
