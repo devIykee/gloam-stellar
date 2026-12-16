@@ -7,34 +7,57 @@ It has had no external review and is not a production feature.
 
 ## Result
 
-Two deposits of 4 XLM and 3 XLM became one 6 XLM payment and 1 XLM change, in one
-atomic settlement after two proof-staging transactions. Both input nullifiers
-were spent, the recipient opened its encrypted memo, the event tree matched the
-contract, and replay simulation refused the completed transfer. Both outputs
-were then cashed out, the 0.5% fees collected, and the vault checked empty.
+The prepared path completed a canonical Circle testnet USDC run on 16 December:
+0.4 + 0.3 USDC became one 0.6 USDC payment and 0.1 USDC change. Both outputs were
+cashed out, 0.0035 USDC fees collected and the vault checked empty. The recipient
+decrypted its memo, event roots matched the contract, and replay was refused.
 
-The final settlement was **124,568 bytes and 390,727,226 declared instructions**,
-below the live testnet limits of 132,096 bytes and 400,000,000 instructions. The
-CPU headroom is only **2.3%**. This successful case is not a claim that every tree
-insertion position, proof shape, memo size or storage footprint fits. Resource
-optimization and wider budget coverage are required before production use.
+| Invocation | Envelope bytes | Declared instructions |
+| --- | ---: | ---: |
+| Prepare the verified statement | 124,344 | 366,988,160 |
+| Settle both inputs atomically | 3,852 | 24,391,475 |
 
-- [Successful testnet manifest](testnet/2026-12-16T01-20-52-078Z/manifest.json)
-- [Every transaction, size, resource declaration and fee](testnet/2026-12-16T01-20-52-078Z/summary.json)
-- [Local measurements, circuit digest, compiler versions and live limit snapshot](result.json)
+The largest transaction uses 91.7% of the live 400M instruction limit, leaving
+**8.3% CPU headroom**. This is one live proof and insertion position, not a
+production resource guarantee. The complete records include all staging,
+deployment, cash-out and fee transactions.
 
-Local compiled-WASM measurements were 340,003,755 instructions for staged
-verification, and 362,918,365 for the vault transition, using about 5.1 MB of
-memory. The test host is not a substitute for live simulation, as the higher
-network declaration demonstrates.
+- [USDC manifest](testnet/2026-12-16T01-37-13-162Z/manifest.json)
+- [Every USDC-run transaction and fee](testnet/2026-12-16T01-37-13-162Z/summary.json)
+- [Local measurements, circuit digest, compiler versions and limit snapshot](result.json)
+- [Earlier direct XLM run](testnet/2026-12-16T01-20-52-078Z/summary.json):
+  4 + 3 XLM into 6 + 1, 390,727,226 instructions, just 2.3% headroom.
 
-19 witness cases passed. Compiled verifier tests checked two randomized proofs,
-staging, every public input's binding, tampering and noncanonical inputs. Five
-compiled vault tests covered the successful transition, replay, either input
-already spent, invalid proof, unknown root, duplicate input, staged-proof
-hijacking and authorization of the second nullifier. A forced insertion failure
-after both spent flags were written rolled back both flags, output records and
-staged-proof consumption; retry then succeeded without re-staging.
+`prepare2` verifies the staged proof and writes a one-day temporary receipt.
+It spends neither input and appends no output. The receipt is scoped to this
+contract and caller, and hashes all five public inputs plus the exact memo hash.
+`settle2` authorizes that statement, checks the receipt deadline, rechecks both
+nullifiers, root and output commitments, then removes the receipt and writes both
+spent flags and both outputs in one transaction. Failure rolls back everything,
+including receipt consumption. Another spend between preparation and settlement
+makes the entire settlement fail. Receipt expiry requires preparing again; it
+never locks money. The original `transfer2` path remains for comparison.
+
+Local compiled-WASM stress fixtures vary insertion indices through 524,287 and
+use the maximum 8,192-byte memo. These deliberately vary the synthetic frontier's
+index, not a reconstructed deposit history. Preparation costs 340,416,053 host
+instructions; settlement ranges from 23,292,426 to 42,876,167. The direct path
+reaches 382,056,979 host instructions at the expensive carry boundary; live
+resource declarations are higher, so relying on the direct path is unsafe.
+
+19 witness cases and the compiled verifier checks pass, including two randomized
+proofs, every public input, tampering and noncanonical values. Ten compiled vault
+tests cover direct and prepared settlement, replay, either input already spent,
+invalid proof/root, duplicate input, staged-proof hijacking, caller and complete
+statement authorization, all public-input/memo substitutions, receipt expiry,
+and rollback after forced tree failure. A failed prepare creates no receipt and
+restores the staged parts. A failed settle restores its receipt and both inputs.
+
+The proof parameters and circuit are unchanged from the original balanced
+experiment. Using the existing blocked field evaluator for BG saved less than
+1M instructions. A wider-matrix trial made proofs about 399 KB and did not improve
+staged cost; it is not the selected configuration. The material headroom gain is
+separating verification from the atomic state transition.
 
 Public inputs are `[root, nullifier0, nullifier1, payment, change]`. Both input
 notes must have a valid depth-20 membership path under that root. Their nullifiers
@@ -58,7 +81,8 @@ supplies the prover source; a node_modules directory supplies circomlib.
 python3 run.py /path/to/gloam /path/to/node_modules
 python3 vault.py
 # From the repository root, explicit network execution with fresh Friendbot keys:
-node tools/client/src/experiment-two-input.ts testnet
+node tools/client/src/experiment-two-input.ts testnet usdc
+# XLM instead: testnet xlm; the earlier direct method: testnet xlm --direct
 ```
 
 The runner copies source into ignored `build/`, compiles the circuit, exercises
@@ -73,7 +97,7 @@ The nested component grouping change only affects the row/column layout. Use
 The exact blob-versus-R1CS check is mandatory for either layout.
 
 `vault.py` copies the default vault into the ignored experiment workspace, adds
-the separately pinned verifier and `transfer2` entry point, and keeps the existing
+the separately pinned verifier and `transfer2`, `prepare2`, `settle2` entry points, and keeps the existing
 one-input path. Its host tests explicitly seed a synthetic starting tree; the
 network CLI instead makes real token deposits. Neither script edits the default
 contract source. The CLI scans the new `Combined` event and encrypted memos,
@@ -92,13 +116,12 @@ own checks/tree writes, storage limits and live network simulation must also fit
 
 ## Remaining product work
 
-A production version needs resource headroom, a stable reviewed circuit/verifier
+A production version needs wider resource coverage, a stable reviewed circuit/verifier
 and vault interface, general client/SDK support for two-input planning and the
 new event, recovery/indexing support, and external review. The regular app and
 phone have not been wired to this prototype. Existing immutable deployments gain
 nothing from these experimental files.
 
 Tests establish the listed behavior for the examined cases, not a security proof
-or production readiness. The live combining run used XLM. The separate ordinary
-vault run in the root README also tested USDC, but USDC combining has not yet been
-run on the network.
+or production readiness. Both XLM (direct) and USDC (prepared) combining have run on testnet. The full
+carry-boundary sweep was local host metering, not a sweep of network states.

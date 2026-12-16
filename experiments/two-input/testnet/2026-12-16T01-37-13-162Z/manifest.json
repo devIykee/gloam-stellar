@@ -1,0 +1,32 @@
+{
+  "network": "testnet",
+  "status": "complete",
+  "asset": "CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA",
+  "symbol": "USDC",
+  "mode": "prepared",
+  "payer": "GBCE2DRCWTDZFYHQL4KKUYJGSVGQZG25IVNWEMB54HTG5LFDNGEZ2S3R",
+  "recipient": "GDPJCTTTRMG2PU2IT5MXWQE6MR7QPZABJF3IIXKFMWWMRVGLT2I7QHF2",
+  "treasury": "GA7ENRRGEDID4M3JPEUBWN4TTA734HIGIKSYRFF466A5VYIL4ZUB65GT",
+  "keys": "Generated for this run, held in memory only. Do not deposit into this prototype.",
+  "vault": "CAI4OWFU7BUZIPTNUABS4AXDN5BJVJXYBSBLMCYM7BQ3NLSROHWWUNVL",
+  "verifier": "CAANU4TQMBMFQJPU25YSMZPXRKJPL344VIWD43SQN5FLM6555DOFQ2JA",
+  "verifier_code_hash": "7bd58fe23657837c00d115744480c6771438deef2cef4c495dbbefecaa60ed2b",
+  "vault_code_hash": "aa0c533bb836db477f622a0f4a255d46879c23a3176101da43078e368c448b3d",
+  "proof_bytes": 239360,
+  "prepared_checks": [
+    "prepare spends neither input",
+    "prepare appends no output",
+    "altered memo refused",
+    "consumed receipt replay refused"
+  ],
+  "checks": [
+    "two real deposits",
+    "both inputs spent atomically",
+    "event tree equals contract root",
+    "recipient decrypted memo",
+    "replay refused",
+    "both outputs cashed out",
+    "0.5% fees collected",
+    "vault empty"
+  ]
+}

@@ -172,3 +172,165 @@ fn duplicate_input_and_staged_proof_hijack_are_refused() {
     w.untouched();
     assert!(w.client().is_staged(&w.sender, &hash, &0));
 }
+
+#[test]
+fn measures_carry_boundaries_with_maximum_memo() {
+    let mut records = std::vec::Vec::new();
+    for next in [2u32, 3, 7, 31, 1023, 32767, 524287] {
+        let w = World::new();
+        // Computational stress fixture, not a reconstructed deposit history:
+        // hold the frontier values fixed and vary the index to exercise up to
+        // 19 extra hashes when a pair crosses a subtree boundary. The original
+        // membership root remains known. No funds or live state are involved.
+        w.env.as_contract(&w.id, || {
+            let mut t = load_tree(&w.env);
+            t.next = next;
+            save_tree(&w.env, &t);
+        });
+        let (hash, parts, tail) = w.staged();
+        let memo = Bytes::from_slice(&w.env, &std::vec![7u8; MAX_MEMO as usize]);
+        assert!(matches!(w.client().try_transfer2(&w.sender, &hash, &parts, &tail,
+            &w.pubs[0], &w.pubs[1], &w.pubs[2], &w.pubs[3], &w.pubs[4], &memo), Ok(Ok(i)) if i == next));
+        let r = w.env.cost_estimate().resources();
+        println!("position {next}, max memo: {} instructions, {} memory bytes", r.instructions, r.mem_bytes);
+        assert!(r.mem_bytes < 41_943_040);
+        records.push(serde_json::json!({"next_index":next,"memo_bytes":MAX_MEMO,
+            "instructions":r.instructions,"memory_bytes":r.mem_bytes}));
+    }
+    std::fs::write(concat!(env!("CARGO_MANIFEST_DIR"), "/../../shape-meter.json"),
+        serde_json::to_string_pretty(&records).unwrap()).unwrap();
+}
+
+impl World {
+    fn prepare(&self, memo: &Bytes) {
+        let (hash, parts, tail) = self.staged();
+        self.client().prepare2(&self.sender, &hash, &parts, &tail,
+            &self.pubs[0], &self.pubs[1], &self.pubs[2], &self.pubs[3], &self.pubs[4], memo);
+    }
+    fn settle(&self, memo: &Bytes) -> Result<u32, u32> {
+        match self.client().try_settle2(&self.sender,
+            &self.pubs[0], &self.pubs[1], &self.pubs[2], &self.pubs[3], &self.pubs[4], memo) {
+            Ok(Ok(value)) => Ok(value),
+            Err(Ok(error)) => Err(error.get_code()),
+            other => panic!("Unexpected settle result: {:?}", other),
+        }
+    }
+}
+#[test]
+fn prepared_receipt_binds_every_input_memo_and_caller() {
+    let mut w = World::new();
+    let memo = Bytes::from_slice(&w.env, b"encrypted memo");
+    assert_eq!(w.settle(&memo), Err(Error::PreparedMissing as u32));
+    w.prepare(&memo);
+    w.untouched(); // Verification reserves no funds and spends nothing.
+    for i in 0..5 {
+        let original = w.pubs[i].clone();
+        w.pubs[i] = BytesN::from_array(&w.env, &[1; 32]);
+        assert_eq!(w.settle(&memo), Err(Error::PreparedMissing as u32));
+        w.pubs[i] = original;
+    }
+    assert_eq!(w.settle(&Bytes::new(&w.env)), Err(Error::PreparedMissing as u32));
+    let sender = w.sender.clone();
+    w.sender = Address::generate(&w.env);
+    assert_eq!(w.settle(&memo), Err(Error::PreparedMissing as u32));
+    w.sender = sender;
+    let statement = combine_statement(&w.env, &w.pubs[0], &w.pubs[1], &w.pubs[2], &w.pubs[3], &w.pubs[4], &memo);
+    let wrong = MockAuthInvoke { contract: &w.id, fn_name: "settle2", sub_invokes: &[],
+        args: (BytesN::<32>::from_array(&w.env, &[0; 32]),).into_val(&w.env) };
+    assert!(w.client().mock_auths(&[MockAuth { address: &w.sender, invoke: &wrong }]).try_settle2(
+        &w.sender, &w.pubs[0], &w.pubs[1], &w.pubs[2], &w.pubs[3], &w.pubs[4], &memo).is_err());
+    w.env.mock_all_auths();
+    assert_eq!(w.settle(&memo), Ok(2));
+    assert_eq!(w.client().root(), w.state[2]);
+    assert_eq!(w.settle(&memo), Err(Error::PreparedMissing as u32));
+    w.env.as_contract(&w.id, || assert!(!w.env.storage().temporary().has(&Key::Prepared2(w.sender.clone(), statement))));
+}
+#[test]
+fn prepared_receipt_rechecks_spent_root_and_expiry_and_rolls_back() {
+    use soroban_sdk::testutils::Ledger;
+    for input in [1, 2] {
+        let w = World::new();
+        let memo = Bytes::new(&w.env);
+        w.prepare(&memo);
+        w.env.as_contract(&w.id, || set_flag(&w.env, &Key::Spent(w.pubs[input].clone())));
+        assert_eq!(w.settle(&memo), Err(Error::AlreadySpent as u32));
+        assert!(!w.client().is_spent(&w.pubs[3 - input]));
+        assert_eq!(w.client().next_index(), 2);
+    }
+    let w = World::new();
+    let memo = Bytes::new(&w.env);
+    w.prepare(&memo);
+    w.env.as_contract(&w.id, || w.env.storage().persistent().remove(&Key::Root(w.pubs[0].clone())));
+    assert_eq!(w.settle(&memo), Err(Error::UnknownRoot as u32));
+    let original = w.env.as_contract(&w.id, || {
+        set_flag(&w.env, &Key::Root(w.pubs[0].clone()));
+        let t = load_tree(&w.env);
+        let mut full = t.clone(); full.next = 1 << 20;
+        save_tree(&w.env, &full); t
+    });
+    assert_eq!(w.settle(&memo), Err(Error::TreeFull as u32));
+    assert!(!w.client().is_spent(&w.pubs[1]));
+    assert!(!w.client().is_spent(&w.pubs[2]));
+    w.env.as_contract(&w.id, || save_tree(&w.env, &original));
+    assert_eq!(w.settle(&memo), Ok(2)); // Receipt removal rolled back too.
+    let w = World::new();
+    let memo = Bytes::new(&w.env);
+    w.prepare(&memo);
+    // Keep the physical temporary entry in this host fixture while expiring its
+    // explicit deadline, exercising the contract guard independently of eviction.
+    let statement = combine_statement(&w.env, &w.pubs[0], &w.pubs[1], &w.pubs[2], &w.pubs[3], &w.pubs[4], &memo);
+    w.env.as_contract(&w.id, || w.env.storage().temporary().set(&Key::Prepared2(w.sender.clone(), statement), &1u32));
+    w.env.ledger().with_mut(|l| l.sequence_number = 2);
+    assert_eq!(w.settle(&memo), Err(Error::PreparedMissing as u32));
+    w.untouched();
+}
+#[test]
+fn prepared_path_has_headroom_at_carry_boundaries() {
+    let mut records = std::vec::Vec::new();
+    for next in [2u32, 3, 7, 31, 1023, 32767, 524287] {
+        let w = World::new();
+        let memo = Bytes::from_slice(&w.env, &std::vec![7u8; MAX_MEMO as usize]);
+        w.prepare(&memo);
+        let prepare = w.env.cost_estimate().resources();
+        w.env.as_contract(&w.id, || {
+            let mut t = load_tree(&w.env); t.next = next; save_tree(&w.env, &t);
+        });
+        assert_eq!(w.settle(&memo), Ok(next));
+        let settle = w.env.cost_estimate().resources();
+        println!("prepared position {next}: verify {}, settle {}", prepare.instructions, settle.instructions);
+        records.push(serde_json::json!({"next_index":next,"memo_bytes":MAX_MEMO,
+            "prepare_instructions":prepare.instructions,"settle_instructions":settle.instructions,
+            "prepare_memory_bytes":prepare.mem_bytes,"settle_memory_bytes":settle.mem_bytes}));
+        assert!(prepare.instructions < 350_000_000);
+        assert!(settle.instructions < 100_000_000);
+    }
+    std::fs::write(concat!(env!("CARGO_MANIFEST_DIR"), "/../../prepared-meter.json"),
+        serde_json::to_string_pretty(&records).unwrap()).unwrap();
+}
+
+#[test]
+fn prepare_refuses_bad_proofs_and_staged_proof_hijacking() {
+    let mut w = World::new();
+    let memo = Bytes::new(&w.env);
+    let (hash, parts, tail) = w.staged();
+    let sender = w.sender.clone();
+    w.sender = Address::generate(&w.env);
+    assert!(w.client().try_prepare2(&w.sender, &hash, &parts, &tail, &w.pubs[0],
+        &w.pubs[1], &w.pubs[2], &w.pubs[3], &w.pubs[4], &memo).is_err());
+    assert_eq!(w.settle(&memo), Err(Error::PreparedMissing as u32));
+    w.sender = sender;
+    w.proof[100] ^= 1;
+    let (bad_hash, bad_parts, bad_tail) = w.staged();
+    assert!(w.client().try_prepare2(&w.sender, &bad_hash, &bad_parts, &bad_tail, &w.pubs[0],
+        &w.pubs[1], &w.pubs[2], &w.pubs[3], &w.pubs[4], &memo).is_err());
+    assert_eq!(w.settle(&memo), Err(Error::PreparedMissing as u32));
+    w.untouched();
+    assert!(w.client().is_staged(&w.sender, &bad_hash, &0));
+    let wrong = MockAuthInvoke { contract: &w.id, fn_name: "prepare2", sub_invokes: &[],
+        args: (hash.clone(), parts, BytesN::<32>::from_array(&w.env, &[0; 32])).into_val(&w.env) };
+    assert!(w.client().mock_auths(&[MockAuth { address: &w.sender, invoke: &wrong }]).try_prepare2(
+        &w.sender, &hash, &parts, &tail, &w.pubs[0], &w.pubs[1], &w.pubs[2], &w.pubs[3], &w.pubs[4], &memo).is_err());
+    w.env.mock_all_auths();
+    w.client().prepare2(&w.sender, &hash, &parts, &tail, &w.pubs[0], &w.pubs[1], &w.pubs[2], &w.pubs[3], &w.pubs[4], &memo);
+    assert_eq!(w.settle(&memo), Ok(2));
+}

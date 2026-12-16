@@ -17,6 +17,14 @@ ROOT = HERE.parents[1]
 BUILD = HERE / "build"
 MONO = Path(sys.argv[1]).resolve()
 LIBS = Path(sys.argv[2]).resolve()
+WIDE_MATRIX = "--wide-matrix" in sys.argv[3:]
+# A wider commitment matrix gives shorter opening polynomials, at the cost of
+# larger proofs and more staging calls. Both sets use the existing soundness model.
+PARAMS = {"mu": 14, "nu": 14, "log_m": 7 if WIDE_MATRIX else 6, "log_k": 7 if WIDE_MATRIX else 8,
+          "t": 86 if WIDE_MATRIX else 85, "log_n": 13 if WIDE_MATRIX else 14, "grind": 20}
+RUST_PARAMS = ", ".join(f"{k}: {v}" for k, v in PARAMS.items())
+MAX_PROOF = 500_000 if WIDE_MATRIX else 300_000
+MAX_PARTS = 8 if WIDE_MATRIX else 4
 sys.path.insert(0, str(ROOT / "tools"))
 from keccak import keccak256
 
@@ -62,7 +70,7 @@ patch(prover / "src/circuit.rs", [
     ('            CircuitKind::Unshield => "unshield",', '            CircuitKind::Unshield => "unshield",\n            CircuitKind::Transfer2 => "transfer2",'),
     ('            "unshield" => Some(CircuitKind::Unshield),', '            "unshield" => Some(CircuitKind::Unshield),\n            "transfer2" => Some(CircuitKind::Transfer2),'),
     ("            CircuitKind::Unshield => 5,", "            CircuitKind::Unshield => 5,\n            CircuitKind::Transfer2 => 5,"),
-    ("            CircuitKind::Transfer | CircuitKind::Unshield => {", "            CircuitKind::Transfer2 => Params { mu: 14, nu: 14, log_m: 6, log_k: 8, t: 85, log_n: 14, grind: 20 },\n            CircuitKind::Transfer | CircuitKind::Unshield => {"),
+    ("            CircuitKind::Transfer | CircuitKind::Unshield => {", f"            CircuitKind::Transfer2 => Params {{ {RUST_PARAMS} }},\n            CircuitKind::Transfer | CircuitKind::Unshield => {{"),
 ])
 # The upstream grouping stops at trees[0], swallowing its 20 repeated hashers.
 # Prefer the inner component at the same supported depth. This changes only the
@@ -107,15 +115,24 @@ patch(soroban / "crates/gloam-pq-verify/src/verify.rs", [
     ("    Unshield,\n", "    Unshield,\n    Transfer2,\n"),
     ("            Circuit::Unshield => 3,", "            Circuit::Unshield => 3,\n            Circuit::Transfer2 => 4,"),
     ("            3 => Some(Circuit::Unshield),", "            3 => Some(Circuit::Unshield),\n            4 => Some(Circuit::Transfer2),"),
-    ("            Circuit::Unshield => Params {", "            Circuit::Transfer2 => Params { mu: 14, nu: 14, log_m: 6, log_k: 8, t: 85, log_n: 14, grind: 20, n_pub: 5 },\n            Circuit::Unshield => Params {"),
+    ("            Circuit::Unshield => Params {", f"            Circuit::Transfer2 => Params {{ {RUST_PARAMS}, n_pub: 5 }},\n            Circuit::Unshield => Params {{"),
     ("            Circuit::Unshield => hex32(", f'            Circuit::Transfer2 => hex32(b"{digest}"),\n            Circuit::Unshield => hex32('),
     ("            Circuit::Unshield => 103_168,", f"            Circuit::Unshield => 103_168,\n            Circuit::Transfer2 => {len(blob)},"),
     ("    let mut beta = [Fr::ONE; 40];", "    let mut beta = vec![Fr::ONE; rows_n];"),
     ("    let mut col = [Raw::ZERO; 40];", "    let mut col = vec![Raw::ZERO; rows_n];"),
 ])
+# Use the existing blocked polynomial evaluator for BG, preserving every field
+# operation's mathematical result and all proof parameters/checks. --horner is
+# retained for an exact reference comparison on the same fixtures.
+if "--horner" not in sys.argv[3:]:
+    patch(soroban / "crates/gloam-pq-verify/src/verify.rs", [
+        ("let bgs = horner(&bg, &eta_inv);", "let bgs = Fr::eval(&bg, &eta_inv);"),
+    ])
 parts_rust = ', '.join(f'b"{h}"' for h in part_digests)
 patch(soroban / "contracts/pq-verifier/src/lib.rs", [
-    ("pub const MAX_PROOF: u32 = 200_000;", "pub const MAX_PROOF: u32 = 300_000;"),
+    ("pub const MAX_PROOF: u32 = 200_000;", f"pub const MAX_PROOF: u32 = {MAX_PROOF};"),
+    ("        if index >= 4 {", f"        if index >= {MAX_PARTS} {{"),
+    ("        if parts > 4 {", f"        if parts > {MAX_PARTS} {{"),
     ("const KEEP_TTL: u32 = 3_000_000;", "const KEEP_TTL: u32 = 1_000_000;"),
     ("const KEEP_THRESHOLD: u32 = 2_073_600;", "const KEEP_THRESHOLD: u32 = 500_000;"),
     ("pub fn part_digests(c: Circuit)", f"const TRANSFER2_PARTS: [&[u8; 64]; {len(part_digests)}] = [{parts_rust}];\n\npub fn part_digests(c: Circuit)"),
@@ -129,7 +146,11 @@ run("stellar", "contract", "build", "--package", "gloam-pq-verifier", cwd=soroba
 run("cargo", "test", "--release", "-p", "gloam-pq-verifier", "--test", "meter", "--", "--nocapture", "--test-threads", "1", cwd=soroban)
 
 manifest = {
-    "purpose": "Isolated two-input feasibility experiment; no deployed vault support",
+    "purpose": "Separate testnet prototype; no default vault or production integration",
+    "variant": "wide-matrix" if WIDE_MATRIX else "balanced",
+    "blocked_bg_evaluation": "--horner" not in sys.argv[3:],
+    "max_proof_bytes": MAX_PROOF,
+    "max_staged_parts": MAX_PARTS,
     "nested_component_grouping": "--raw-layout" not in sys.argv[3:],
     "monorepo_commit": subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=MONO, text=True).strip(),
     "stellar_base_commit": subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip(),
@@ -137,7 +158,7 @@ manifest = {
     "blob_keccak256": digest,
     "blob_bytes": len(blob),
     "proof_bytes": (fixtures / "transfer2.proof").stat().st_size,
-    "params": {"mu": 14, "nu": 14, "log_m": 6, "log_k": 8, "t": 85, "log_n": 14, "grind": 20, "n_pub": 5},
+    "params": {**PARAMS, "n_pub": 5},
     "measurement": json.loads((soroban / "meter.json").read_text()),
     "witness_checks": json.loads((circuit / "witness-checks.json").read_text())["checks"],
 }

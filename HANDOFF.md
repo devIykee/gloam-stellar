@@ -15,7 +15,7 @@ New validation:
 - `make test`: 41 Rust tests pass; one fixture-writing helper intentionally ignored.
 - In `tools/client`, `npm test`: six tests pass, including encrypted memo binding
   and malformed decrypted notes. `npm run typecheck` passes.
-- The two-input experiment: 19 witness cases, compiled verifier checks and five
+- The two-input experiment: 19 witness cases, compiled verifier checks and ten
   compiled vault tests pass. The complete XLM combining run also passed on testnet.
 
 The experiment lives in `experiments/two-input`, not the default contract build.
@@ -24,12 +24,17 @@ the supplied monorepo or default contract source. Use the documented commands in
 that directory's README. The network CLI is an explicit separate command that
 uses fresh Friendbot accounts and discards its keys and temporary witness files.
 
-The two-input settlement used 390,727,226 of 400,000,000 instructions on testnet.
-Only 2.3% headroom remains. Optimize and test larger/worst-case tree insertion and
-resource footprints before considering a production interface. Keep the regular
-single-input path. USDC combining, general app/SDK integration, archival recovery
-and external review remain outstanding. Never represent the working experiment
-as a production rollout or a patch to existing immutable EVM vaults.
+The latest two-input path splits verification from atomic settlement using a
+caller-bound, statement-bound one-day receipt. A real canonical testnet USDC run
+completed: `experiments/two-input/testnet/2026-12-16T01-37-13-162Z/`.
+Prepare used 366,988,160 declared instructions (8.3% headroom); settlement used
+24,391,475. Both nullifiers are spent together, and receipt consumption rolls
+back on failure. Ten compiled vault tests pass, including max-memo carry-boundary
+metering through index 524,287, expired/mismatched receipt, intervening spend,
+wrong auth, bad proof, staged-proof hijacking and forced rollback. Default
+contracts and existing deployments are unchanged. Keep the ordinary one-input
+path. General app/SDK integration, archival recovery, wider live budget coverage
+and external review remain outstanding.
 
 The phone's current-vault workaround is a separate job: split a payment across
 several independent notes, preserve part metadata, and persist/reconcile the run

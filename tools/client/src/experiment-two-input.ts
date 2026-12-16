@@ -7,7 +7,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { Asset, Keypair, scValToNative } from '@stellar/stellar-sdk';
+import { Asset, Keypair, Operation, scValToNative } from '@stellar/stellar-sdk';
 import { generateReceiveKey } from '@gloamtrade/sdk';
 import { loadProverFiles } from './artifacts.ts';
 import { fromWord } from './field.ts';
@@ -17,8 +17,10 @@ import { scanPayments, sealPayment } from './memo.ts';
 import { Chain, TESTNET } from './stellar.ts';
 import { Vault, addr, bytes, constructorArgs, u32, word, type TreeEvent } from './vault.ts';
 
-if (process.argv.length !== 3 || process.argv[2] !== 'testnet') {
-  throw new Error('Usage: node src/experiment-two-input.ts testnet (requires experiments/two-input builds)');
+const symbol = (process.argv[3] ?? 'xlm').toUpperCase();
+const direct = process.argv.includes('--direct');
+if (process.argv[2] !== 'testnet' || !['XLM', 'USDC'].includes(symbol)) {
+  throw new Error('Usage: node src/experiment-two-input.ts testnet [xlm|usdc] [--direct] (requires experiments/two-input builds)');
 }
 const root = fileURLToPath(new URL('../../../', import.meta.url));
 const experiment = join(root, 'experiments/two-input');
@@ -29,12 +31,14 @@ const chain = new Chain(TESTNET);
 const payer = Keypair.random();
 const recipient = Keypair.random();
 const treasury = Keypair.random();
-const asset = Asset.native().contractId(TESTNET.passphrase);
+const token = symbol === 'USDC' ? new Asset('USDC', 'GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5') : Asset.native();
+const asset = token.contractId(TESTNET.passphrase);
+const unit = symbol === 'USDC' ? 1_000_000n : 10_000_000n;
 const output = join(experiment, 'testnet', new Date().toISOString().replace(/[:.]/g, '-'));
 await mkdir(output, { recursive: true });
 const temporary = await mkdtemp(join(tmpdir(), 'gloam-transfer2-'));
 const manifest: Record<string, unknown> = {
-  network: 'testnet', status: 'running', asset, symbol: 'XLM',
+  network: 'testnet', status: 'running', asset, symbol, mode: direct ? 'direct' : 'prepared',
   payer: payer.publicKey(), recipient: recipient.publicKey(), treasury: treasury.publicKey(),
   keys: 'Generated for this run, held in memory only. Do not deposit into this prototype.',
 };
@@ -83,6 +87,15 @@ try {
   const vaultWasm = await readFile(join(built, 'gloam_vault.wasm'));
   const blob = await readFile(join(experiment, 'build/fixtures/transfer2.pqc'));
   for (const k of [payer, recipient, treasury]) await chain.fund(k.publicKey());
+  if (symbol === 'USDC') {
+    for (const [name, k] of [['payer', payer], ['recipient', recipient], ['treasury', treasury]] as const) {
+      await chain.send(`trustline-${name}`, k, Operation.changeTrust({ asset: token, limit: '10' }), { classic: true });
+    }
+    await chain.send('fund-testnet-usdc', payer, Operation.pathPaymentStrictReceive({
+      sendAsset: Asset.native(), sendMax: '10', destination: payer.publicKey(),
+      destAsset: token, destAmount: '1', path: [],
+    }), { classic: true });
+  }
   const verifierCode = await chain.upload('upload-two-input-verifier', payer, verifierWasm);
   const verifier = await chain.create('deploy-two-input-verifier', payer, verifierCode, [u32(4)]);
   for (let offset = 0, i = 0; offset < blob.length; offset += 60_000, i++) {
@@ -102,12 +115,12 @@ try {
   await save();
   const vault = new CombinedVault(chain, deployed.id, deployed.record.ledger);
   const prover = new Prover(await loadProverFiles());
-  const inputs = [makeNote(40_000_000n, asset), makeNote(30_000_000n, asset)];
+  const inputs = [makeNote(4n * unit, asset), makeNote(3n * unit, asset)];
   for (const [i, n] of inputs.entries()) await vault.shield(`shield-input-${i}`, payer, asset, n.amount, await prover.shield(n));
   let tree = await vault.tree();
   assert.equal(tree.root(), await vault.root(payer.publicKey()));
-  const payment = makeNote(60_000_000n, asset);
-  const change = makeNote(10_000_000n, asset);
+  const payment = makeNote(6n * unit, asset);
+  const change = makeNote(unit, asset);
   const calculator = await witnessBuilder(await readFile(join(experiment, 'build/circuit/transfer2_js/transfer2.wasm')));
   const publicInputs = [tree.root(), ...inputs.map(n => n.nullifier), payment.commitment, change.commitment];
   const input = {
@@ -131,7 +144,18 @@ try {
   const memo = await sealPayment(payment, vault.id, receiveKey.tag);
   const staged = await vault.stage('stage-combined-payment', payer, proof);
   const args = [addr(payer.publicKey()), bytes(staged.hash), u32(staged.parts), bytes(staged.tail), ...publicInputs.map(word), bytes(memo)];
-  await chain.invoke('combined-payment', payer, vault.id, 'transfer2', args);
+  const settlement = [addr(payer.publicKey()), ...publicInputs.map(word), bytes(memo)];
+  if (direct) {
+    await chain.invoke('combined-payment', payer, vault.id, 'transfer2', args);
+  } else {
+    await chain.invoke('prepare-combined-payment', payer, vault.id, 'prepare2', args);
+    for (const n of inputs) assert.equal(await vault.isSpent(payer.publicKey(), n.nullifier), false);
+    assert.equal((await vault.tree()).size, 2);
+    const altered = [...settlement.slice(0, -1), bytes(Buffer.from('wrong memo'))];
+    assert.ok(await chain.simulateError(payer.publicKey(), vault.id, 'settle2', altered), 'Different memo must fail');
+    await chain.invoke('settle-combined-payment', payer, vault.id, 'settle2', settlement);
+    assert.ok(await chain.simulateError(payer.publicKey(), vault.id, 'settle2', settlement), 'Consumed receipt must fail');
+  }
   tree = await vault.tree();
   assert.equal(tree.size, 4);
   assert.equal(tree.root(), await vault.root(payer.publicKey()));
@@ -146,13 +170,14 @@ try {
     await vault.unshield(`cash-out-${i}`, payer, await prover.unshield({ root: tree.root(), note: n, path: tree.path(i + 2), recipient: recipient.publicKey() }), asset, recipient.publicKey());
   }
   await vault.collectFees('collect-fees', payer, asset);
-  assert.equal(await balance(recipient.publicKey()) - before, 69_650_000n);
-  assert.equal(await balance(treasury.publicKey()) - feesBefore, 350_000n);
+  assert.equal(await balance(recipient.publicKey()) - before, 7n * unit * 995n / 1000n);
+  assert.equal(await balance(treasury.publicKey()) - feesBefore, 7n * unit * 5n / 1000n);
   assert.equal(await balance(vault.id), 0n);
   const state = await vault.asset(payer.publicKey(), asset);
   assert.equal(state.deposited, 0n);
   assert.equal(state.feesOwed, 0n);
   manifest.status = 'complete';
+  manifest.prepared_checks = direct ? [] : ['prepare spends neither input', 'prepare appends no output', 'altered memo refused', 'consumed receipt replay refused'];
   manifest.checks = ['two real deposits', 'both inputs spent atomically', 'event tree equals contract root', 'recipient decrypted memo', 'replay refused', 'both outputs cashed out', '0.5% fees collected', 'vault empty'];
   await save();
   console.log(`Complete: ${output}`);

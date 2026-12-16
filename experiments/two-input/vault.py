@@ -4,12 +4,14 @@ Run run.py first. No contracts are deployed and no token balances are fabricated
 The host harness explicitly seeds a synthetic two-leaf tree to test settlement.
 """
 import shutil
+import json
 import subprocess
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 BUILD = HERE / "build/soroban"
+PARAMS = json.loads((HERE / 'build/result.json').read_text())
 
 
 def patch(path, pairs):
@@ -50,16 +52,18 @@ pub struct Combined {
 '''
 lib = target / 'src/lib.rs'
 patch(lib, [
-    ('pub const MAX_PROOF: u32 = 200_000;', 'pub const MAX_PROOF: u32 = 300_000;'),
+    ('pub const MAX_PROOF: u32 = 200_000;', f"pub const MAX_PROOF: u32 = {PARAMS.get('max_proof_bytes', 300_000)};"),
+    ('pub const MAX_PARTS: u32 = 4;', f"pub const MAX_PARTS: u32 = {PARAMS.get('max_staged_parts', 4)};"),
     ('const KEEP_TTL: u32 = 120 * DAY;', 'const KEEP_TTL: u32 = 1_000_000;'),
     ('const KEEP_THRESHOLD: u32 = 30 * DAY;', 'const KEEP_THRESHOLD: u32 = 500_000;'),
-    ('    Verifiers,\n', '    Verifiers,\n    CombineVerifier,\n'),
-    ('    BadLimit = 29,', '    BadLimit = 29,\n    DuplicateInput = 30,'),
+    ('    Verifiers,\n', '    Verifiers,\n    CombineVerifier,\n    Prepared2(Address, BytesN<32>),\n'),
+    ('    BadLimit = 29,', '    BadLimit = 29,\n    DuplicateInput = 30,\n    PreparedMissing = 31,'),
     ('// ───────────────────────────────────────────────────────────── events', event + '// ───────────────────────────────────────────────────────────── events'),
     ('limits: Vec<Limit>) {', 'limits: Vec<Limit>, combine_verifier: Address) {\n        let cv = VerifierClient::new(&env, &combine_verifier);\n        ensure(&env, cv.circuit() == 4, Error::WrongVerifier);\n        ensure(&env, cv.ready(), Error::VerifierNotReady);\n        env.storage().instance().set(&Key::CombineVerifier, &combine_verifier);'),
     ('    // ───────────────────────────────────────────────────────── cash out', (HERE / 'transfer2.rs').read_text() + '\n    // ───────────────────────────────────────────────────────── cash out'),
 ])
 with lib.open('a') as f:
+    f.write('\n' + (HERE / 'transfer2-helpers.rs').read_text())
     f.write('\n#[cfg(test)]\nmod combine_tests;\n')
 shutil.copy2(HERE / 'vault-tests.rs', target / 'src/combine_tests.rs')
 run('stellar', 'contract', 'build', '--package', 'gloam-vault')
