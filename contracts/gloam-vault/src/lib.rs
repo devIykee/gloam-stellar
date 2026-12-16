@@ -23,7 +23,7 @@
 //! only after a 3-day public notice (`queue_change`, `execute_change`); it can close deposits
 //! and lower the fee at once. It has no function that moves deposited funds, no way to change
 //! the verifiers (fixed at deploy), and no way to change the vault's code (no upgrade entry
-//! point). Withdrawals never depend on the owner.
+//! point). The owner is fixed at deployment. Withdrawals never depend on the owner.
 #![no_std]
 
 mod field;
@@ -125,7 +125,6 @@ pub enum Change {
 #[derive(Clone)]
 enum Key {
     Owner,
-    PendingOwner,
     Verifiers,
     Fee,
     Tree,
@@ -166,7 +165,6 @@ pub enum Error {
     ChangeNotQueued = 23,
     ChangeNotReady = 24,
     ChangeExpired = 25,
-    NoPendingOwner = 26,
     WrongVerifier = 27,
     VerifierNotReady = 28,
     BadLimit = 29,
@@ -273,19 +271,7 @@ pub struct ChangeCancelled {
     pub id: BytesN<32>,
 }
 
-#[contractevent]
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct OwnerTransferStarted {
-    pub owner: Address,
-    pub pending: Address,
-}
 
-#[contractevent]
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct OwnerTransferred {
-    pub previous: Address,
-    pub owner: Address,
-}
 
 // ───────────────────────────────────────────────────────────── helpers
 
@@ -710,25 +696,6 @@ impl GloamVault {
         ChangeCancelled { id }.publish(&env);
     }
 
-    /// Start handing the owner role to `new_owner`, who must accept. The role carries the
-    /// powers above and nothing more.
-    pub fn transfer_owner(env: Env, new_owner: Address) {
-        let o = require_owner(&env);
-        env.storage().instance().set(&Key::PendingOwner, &new_owner);
-        OwnerTransferStarted { owner: o, pending: new_owner }.publish(&env);
-    }
-
-    /// Take the owner role after `transfer_owner` named you.
-    pub fn accept_owner(env: Env) {
-        let inst = env.storage().instance();
-        let pending: Address = inst.get(&Key::PendingOwner).unwrap_or_else(|| fail(&env, Error::NoPendingOwner));
-        pending.require_auth();
-        let previous = owner(&env);
-        inst.set(&Key::Owner, &pending);
-        inst.remove(&Key::PendingOwner);
-        OwnerTransferred { previous, owner: pending }.publish(&env);
-    }
-
     // ───────────────────────────────────────────────────────── reads
 
     pub fn root(env: Env) -> BytesN<32> {
@@ -762,10 +729,6 @@ impl GloamVault {
 
     pub fn owner(env: Env) -> Address {
         owner(&env)
-    }
-
-    pub fn pending_owner(env: Env) -> Option<Address> {
-        env.storage().instance().get(&Key::PendingOwner)
     }
 
     pub fn verifiers(env: Env) -> Verifiers {

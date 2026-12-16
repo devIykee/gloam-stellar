@@ -1,0 +1,213 @@
+// Sending Soroban transactions: simulate, assemble, sign, send, wait, and record what each one
+// cost (size, declared resources, fee charged). Every call here is signed by the transaction's
+// source account, which also authorizes the call (no separate auth entries to sign).
+import {
+  Address,
+  Keypair,
+  Operation,
+  rpc,
+  scValToNative,
+  TransactionBuilder,
+  xdr,
+  type Transaction,
+} from "@stellar/stellar-sdk";
+
+export type NetworkConfig = { name: string; rpcUrl: string; passphrase: string; friendbot?: string };
+
+export const TESTNET: NetworkConfig = {
+  name: "testnet",
+  rpcUrl: "https://soroban-testnet.stellar.org",
+  passphrase: "Test SDF Network ; September 2015",
+  friendbot: "https://friendbot.stellar.org",
+};
+
+/** One sent transaction, as recorded in testnet/vault/summary.json. */
+export type TxRecord = {
+  step: string;
+  hash: string;
+  ledger: number;
+  /** The signed envelope's size in bytes (the network's limit is 132,096). */
+  tx_bytes: number;
+  /** Resources declared from simulation; the network's limit is 400,000,000 instructions. */
+  instructions: number;
+  disk_read_bytes: number;
+  write_bytes: number;
+  read_entries: number;
+  write_entries: number;
+  /** Stroops (1 XLM = 10,000,000). */
+  fee_charged: number;
+  non_refundable_resource_fee: number;
+  refundable_resource_fee: number;
+  rent_fee: number;
+};
+
+export type Sent = { record: TxRecord; returnValue?: xdr.ScVal };
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+function diagnostics(events: xdr.DiagnosticEvent[] | undefined): string {
+  if (!events?.length) return "";
+  return events
+    .slice(-6)
+    .map((e) => {
+      try {
+        const body = e.event.body.v0;
+        const topics = body.topics.map((t) => JSON.stringify(scValToNative(t), (_, v) => (typeof v === "bigint" ? v.toString() : v)));
+        let data = "";
+        try {
+          data = JSON.stringify(scValToNative(body.data), (_, v) => (typeof v === "bigint" ? v.toString() : v));
+        } catch {
+          data = body.data.type;
+        }
+        return `  ${topics.join(" ")} ${data.slice(0, 300)}`;
+      } catch {
+        return "  (event)";
+      }
+    })
+    .join("\n");
+}
+
+export class Chain {
+  readonly net: NetworkConfig;
+  readonly server: rpc.Server;
+  readonly records: TxRecord[] = [];
+  /** Called after each transaction lands (e.g. to save the records as they come). */
+  onRecord?: (r: TxRecord) => void | Promise<void>;
+
+  constructor(net: NetworkConfig = TESTNET) {
+    this.net = net;
+    this.server = new rpc.Server(net.rpcUrl);
+  }
+
+  /** Fund a new account from the network's friendbot (testnet only). */
+  async fund(publicKey: string): Promise<void> {
+    if (!this.net.friendbot) throw new Error(`${this.net.name} has no friendbot.`);
+    try {
+      await this.server.getAccount(publicKey);
+      return;
+    } catch {
+      // not yet created
+    }
+    await this.server.fundAddress(publicKey, this.net.friendbot);
+  }
+
+  async send(step: string, signer: Keypair, op: xdr.Operation, opts: { extraInstructions?: number; classic?: boolean } = {}): Promise<Sent> {
+    const account = await this.server.getAccount(signer.publicKey());
+    const raw = new TransactionBuilder(account, { fee: "1000", networkPassphrase: this.net.passphrase })
+      .addOperation(op)
+      .setTimeout(300)
+      .build();
+    const leeway = opts.extraInstructions ? { cpuInstructions: opts.extraInstructions } : undefined;
+    const sim = opts.classic ? null : await this.server.simulateTransaction(raw, leeway);
+    if (sim && rpc.Api.isSimulationError(sim)) {
+      throw new Error(`${step}: simulation failed: ${sim.error}\n${diagnostics(sim.events)}`);
+    }
+    if (sim && rpc.Api.isSimulationRestore(sim)) {
+      throw new Error(`${step}: archived entries need restoring first (restore preamble returned).`);
+    }
+    const tx = sim ? rpc.assembleTransaction(raw, sim).build() as Transaction : raw;
+    tx.sign(signer);
+    const tx_bytes = tx.toEnvelope().toXDR().length;
+    const envelope = tx.toEnvelope();
+    if (envelope.type !== "envelopeTypeTx") throw new Error("Expected a v1 transaction.");
+    const resources = envelope.v1.tx.ext.type === "sorobanData" ? envelope.v1.tx.ext.sorobanData.resources : null;
+    if (tx_bytes > 132_096 || (resources?.instructions ?? 0) > 400_000_000) {
+      throw new Error(`${step}: exceeds the measured testnet transaction limits; nothing sent.`);
+    }
+    const res = await this.server.sendTransaction(tx);
+    if (res.status === "ERROR") {
+      throw new Error(`${step}: rejected: ${res.errorResult?.result.type ?? "unknown"}\n${diagnostics(res.diagnosticEvents)}`);
+    }
+    let got: rpc.Api.GetTransactionResponse | undefined;
+    for (let i = 0; i < 90; i++) {
+      got = await this.server.getTransaction(res.hash);
+      if (got.status !== rpc.Api.GetTransactionStatus.NOT_FOUND) break;
+      await sleep(1000);
+    }
+    if (!got || got.status !== rpc.Api.GetTransactionStatus.SUCCESS) {
+      const detail = got && "resultXdr" in got && got.resultXdr ? got.resultXdr.result.type : got?.status;
+      const diag = got && "diagnosticEventsXdr" in got ? diagnostics(got.diagnosticEventsXdr) : "";
+      throw new Error(`${step}: failed (${detail}) ${res.hash}\n${diag}`);
+    }
+    const record: TxRecord = {
+      step,
+      hash: res.hash,
+      ledger: got.ledger,
+      tx_bytes,
+      instructions: resources?.instructions ?? 0,
+      disk_read_bytes: resources?.diskReadBytes ?? 0,
+      write_bytes: resources?.writeBytes ?? 0,
+      read_entries: resources?.footprint.readOnly.length ?? 0,
+      write_entries: resources?.footprint.readWrite.length ?? 0,
+      fee_charged: Number(got.resultXdr.feeCharged),
+      ...resourceFees(got.resultMetaXdr),
+    };
+    this.records.push(record);
+    await this.onRecord?.(record);
+    return { record, returnValue: got.returnValue };
+  }
+
+  invoke(step: string, signer: Keypair, contract: string, method: string, args: xdr.ScVal[], opts?: { extraInstructions?: number }): Promise<Sent> {
+    return this.send(step, signer, Operation.invokeContractFunction({ contract, function: method, args }), opts);
+  }
+
+  /** Upload contract code; returns its hash. */
+  async upload(step: string, signer: Keypair, wasm: Uint8Array): Promise<Buffer> {
+    const { returnValue } = await this.send(step, signer, Operation.uploadContractWasm({ wasm: Buffer.from(wasm) }));
+    return Buffer.from(scValToNative(returnValue!));
+  }
+
+  /** Create a contract from uploaded code, running its constructor; returns its address. */
+  async create(step: string, signer: Keypair, wasmHash: Buffer, constructorArgs: xdr.ScVal[]): Promise<{ id: string; record: TxRecord }> {
+    const salt = new Uint8Array(32);
+    globalThis.crypto.getRandomValues(salt);
+    const op = Operation.createCustomContract({
+      address: Address.fromString(signer.publicKey()),
+      wasmHash,
+      constructorArgs,
+      salt: Buffer.from(salt),
+    });
+    const { record, returnValue } = await this.send(step, signer, op);
+    return { id: Address.fromScVal(returnValue!).toString(), record };
+  }
+
+  /** Run a read-only call through simulation (nothing is sent). */
+  async read(source: string, contract: string, method: string, args: xdr.ScVal[] = []): Promise<xdr.ScVal> {
+    const account = await this.server.getAccount(source);
+    const tx = new TransactionBuilder(account, { fee: "100", networkPassphrase: this.net.passphrase })
+      .addOperation(Operation.invokeContractFunction({ contract, function: method, args }))
+      .setTimeout(60)
+      .build();
+    const sim = await this.server.simulateTransaction(tx);
+    if (rpc.Api.isSimulationError(sim)) throw new Error(`${method}: ${sim.error}`);
+    return (sim as rpc.Api.SimulateTransactionSuccessResponse).result!.retval;
+  }
+
+  /** Simulate a call that is expected to fail; returns the error text (or null if it would succeed). */
+  async simulateError(source: string, contract: string, method: string, args: xdr.ScVal[]): Promise<string | null> {
+    const account = await this.server.getAccount(source);
+    const tx = new TransactionBuilder(account, { fee: "100", networkPassphrase: this.net.passphrase })
+      .addOperation(Operation.invokeContractFunction({ contract, function: method, args }))
+      .setTimeout(60)
+      .build();
+    const sim = await this.server.simulateTransaction(tx);
+    return rpc.Api.isSimulationError(sim) ? sim.error : null;
+  }
+}
+
+function resourceFees(meta: xdr.TransactionMeta): Pick<TxRecord, "non_refundable_resource_fee" | "refundable_resource_fee" | "rent_fee"> {
+  const zero = { non_refundable_resource_fee: 0, refundable_resource_fee: 0, rent_fee: 0 };
+  try {
+    const m = meta.type === "v4" ? meta.v4 : meta.type === "v3" ? meta.v3 : null;
+    const ext = m?.sorobanMeta?.ext;
+    if (!ext || ext.type !== "v1") return zero;
+    const v1 = ext.v1;
+    return {
+      non_refundable_resource_fee: Number(v1.totalNonRefundableResourceFeeCharged),
+      refundable_resource_fee: Number(v1.totalRefundableResourceFeeCharged),
+      rent_fee: Number(v1.rentFeeCharged),
+    };
+  } catch {
+    return zero;
+  }
+}

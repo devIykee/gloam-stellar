@@ -1,0 +1,26 @@
+{
+  "network": "testnet",
+  "status": "complete",
+  "asset": "CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA",
+  "symbol": "USDC",
+  "verifiers": {
+    "shield": "CBOGOFKXQBURSPNLBACTZF574DZAYPNARHBGO3ELTG3SRJ6AF32MBDEH",
+    "transfer": "CCSQD2FCI7L4NGYRWWW6KCOWRG3LY6JFM6UXAFCB7GENR47NDLMGRXCC",
+    "unshield": "CBAFEO2BFYLELHBOIM6JS4LYNDVBAPN74GTOTIDO4E6FHONVGM5VTDZL"
+  },
+  "payer": "GDNDIDU2ZDHAJ3IA3R3HOKDKQFZSFFVASVFT7DO5ZZPVTON7ZGWR5WWF",
+  "recipient": "GBMNERHATPD4QH6APGTQ2GSCMLZEGBWXCY5I4GLRUWPU2JFRBR6HYCF5",
+  "treasury": "GAXSFXMA7I5HRSMILTT53D35OB4NTVSHN54IN3QOJ7EK3IZ67SWKEFQ3",
+  "keys": "Generated for this run, never persisted; do not deposit into this prototype.",
+  "vault": "CBFWLC2ADVW5YCTUOTCKGE5PWE2UJNTNTQHZW6M7KP7MN37JLGKBBEMZ",
+  "code_hash": "24575949d6821f082da2296d10e065976113be834ba2b786658ed2d76adb5705",
+  "deploy_ledger": 6271706,
+  "checks": [
+    "event tree equals on-chain root",
+    "encrypted recipient memo opens",
+    "nullifiers spent",
+    "0.5% cash-out fee",
+    "recipient and treasury balances",
+    "vault emptied"
+  ]
+}

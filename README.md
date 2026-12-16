@@ -1,12 +1,76 @@
 # gloam-stellar
 
-Gloam's post-quantum proofs (gloam-pq v1) verified on Stellar (Soroban). Phase 1 of bringing
-the post-quantum vaults to Stellar: a working verifier contract, measured against the live
-network limits, with real proofs from `packages/pq-prover` in the Gloam monorepo.
+Gloam's private-payments vault on Stellar (Soroban), using post-quantum proofs:
+shield, private send with an encrypted payment message, and cash out. Real proofs
+are built locally from the Gloam circuits and checked by pinned verifier contracts.
 
-Status: prototype, running on Stellar testnet. Not audited, not on mainnet.
+Status: prototype, running on Stellar testnet. No external review; no mainnet deployment.
 
-## Result
+## Vault result, 16 December 2026
+
+Complete runs passed with XLM and Circle's canonical testnet USDC asset contract.
+Each run deposited one token, sent 0.6 privately with 0.4 change, opened the
+recipient's encrypted message, cashed out both notes, collected the 0.5% fees,
+and checked that the vault held no remaining tokens or fees. Payer, recipient and
+treasury were distinct, freshly generated Friendbot accounts. Their keys were
+never saved. These addresses are test records, not deposit destinations.
+
+| Asset | Vault | Transaction records |
+| --- | --- | --- |
+| USDC | `CBFWLC2ADVW5YCTUOTCKGE5PWE2UJNTNTQHZW6M7KP7MN37JLGKBBEMZ` | [Manifest](testnet/vault/2026-12-16T00-48-55-473Z/manifest.json), [hashes, sizes, resources and fees](testnet/vault/2026-12-16T00-48-55-473Z/summary.json) |
+| XLM | `CC7XHJNUHHUKN5GVZYV6E4AD76WFUJHHAIRVWDODHBWMHZCB4CEVAIP7` | [Manifest](testnet/vault/2026-12-16T00-44-38-378Z/manifest.json), [hashes, sizes, resources and fees](testnet/vault/2026-12-16T00-44-38-378Z/summary.json) |
+
+Measured USDC vault calls (including the vault's accounting and tree writes):
+
+| Call | Envelope bytes | Declared instructions | Charged fee, XLM |
+| --- | ---: | ---: | ---: |
+| Shield | 62,368 | 211,573,089 | 0.0683155 |
+| Stage private-send proof | 32,568 | 3,416,250 | 0.0125532 |
+| Private send | 124,204 | 340,071,780 | 0.0591866 |
+| Stage cash-out proof | 33,272 | 3,475,749 | 0.0128192 |
+| Cash out | 121,900 | 315,970,738 | 0.0421960 |
+
+These are testnet measurements, not price or throughput promises. The separate
+verifier measurements below predate the vault integration.
+
+The vault has no admin withdrawal, code upgrade, owner transfer or verifier
+replacement entry point. Owner and verifiers are fixed at construction. Asset
+listing, higher deposit limits and fee changes wait three days; lower limits and
+a lower fee can take effect immediately. Fees are capped at 1%, and collection
+can transfer only accrued fees to the configured recipient. User withdrawals do
+not require owner cooperation.
+
+The tree has depth 20. Nullifiers prevent repeat spends. Stellar asset and
+recipient addresses map to circuit field elements using SHA-256 of their ScVal
+XDR with the top three bits cleared; the client and vault check the same mapping.
+The client rebuilds the tree from events and verifies every resulting root.
+Encrypted memos use the Gloam SDK receive-key format, including its post-quantum
+hybrid when the recipient supplies that key type.
+
+```sh
+make test
+cd tools/client
+npm ci
+npm test
+npm run typecheck
+node src/cli.ts testnet usdc
+node src/cli.ts testnet xlm
+```
+
+The client pins downloaded prover artifacts by SHA-256. Set `GLOAM_ARTIFACTS_DIR`
+to a local directory laid out like the web circuit directory to use local copies.
+The testnet CLI generates its own keys in memory; it accepts no mainnet option.
+USDC funding buys canonical testnet USDC using Friendbot XLM, and fails if that
+market is unavailable. It does not substitute a locally issued token.
+
+The ordinary vault spends one input note per payment. A separate
+[two-input experiment](experiments/two-input/README.md) evaluates atomic combining;
+it is not enabled in the default vault. Persistent contract storage needs TTL
+maintenance, and the event-based client needs retained history or an indexer for
+long-lived use. Production key management, archival recovery, application
+integration and external review remain outstanding.
+
+## Verifier baseline
 
 Every circuit verifies inside one transaction's 400,000,000-instruction limit, on testnet.
 Shield proofs fit one transaction. Transfer and unshield proofs are larger than the

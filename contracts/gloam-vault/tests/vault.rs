@@ -723,7 +723,6 @@ fn rule_changes_wait_three_days_and_never_move_funds() {
     assert!(failed(w.vault.try_queue_change(&raise)));
     assert!(failed(w.vault.try_lower_deposit_limit(&w.asset, &0, &0)));
     assert!(failed(w.vault.try_lower_withdraw_fee(&0)));
-    assert!(failed(w.vault.try_transfer_owner(&w.attacker)));
     let attacker_only = MockAuth {
         address: &w.attacker,
         invoke: &MockAuthInvoke { contract: &w.id, fn_name: "queue_change", args: (raise.clone(),).into_val(e), sub_invokes: &[] },
@@ -731,13 +730,7 @@ fn rule_changes_wait_three_days_and_never_move_funds() {
     assert!(failed(w.vault.mock_auths(&[attacker_only]).try_queue_change(&raise)));
     e.mock_all_auths();
 
-    // handing over the role takes the new owner's acceptance; the old owner then has no powers
-    w.vault.transfer_owner(&w.attacker);
     assert_eq!(w.vault.owner(), w.owner);
-    w.vault.accept_owner();
-    assert_eq!(w.vault.owner(), w.attacker);
-    assert_eq!(w.vault.pending_owner(), None);
-    assert_eq!(code(w.vault.try_accept_owner()), Err(E::NoPendingOwner as u32));
 
     // whatever the owner did, every note's money is still in the vault
     assert_eq!(w.bal(&w.id), held);
@@ -751,7 +744,7 @@ fn rule_changes_wait_three_days_and_never_move_funds() {
 /// The vault's whole interface. Nothing in it moves a deposit except a proven cash out, and
 /// nothing changes the verifiers, the code or the timelock.
 #[test]
-fn interface_has_no_admin_withdraw_upgrade_or_verifier_setter() {
+fn interface_has_no_admin_withdraw_upgrade_owner_or_verifier_setter() {
     use soroban_sdk::xdr::{Limited, Limits, ReadXdr, ScSpecEntry};
     let mut r = Limited::new(gloam_vault_spec(), Limits::none());
     let spec: std::vec::Vec<_> = ScSpecEntry::read_xdr_iter(&mut r).collect();
@@ -765,7 +758,6 @@ fn interface_has_no_admin_withdraw_upgrade_or_verifier_setter() {
     fns.sort();
     let expected = [
         "__constructor",
-        "accept_owner",
         "address_input",
         "asset",
         "cancel_change",
@@ -782,13 +774,11 @@ fn interface_has_no_admin_withdraw_upgrade_or_verifier_setter() {
         "lower_withdraw_fee",
         "next_index",
         "owner",
-        "pending_owner",
         "queue_change",
         "root",
         "shield",
         "stage",
         "transfer",
-        "transfer_owner",
         "unshield",
         "verifiers",
     ];

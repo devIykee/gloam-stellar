@@ -5,12 +5,16 @@
   "description": "Builds Gloam's post-quantum proofs and drives the Stellar vault: shield, private send, cash out",
   "license": "MIT",
   "type": "module",
-  "engines": { "node": ">=24" },
+  "engines": {
+    "node": ">=24"
+  },
   "scripts": {
     "test": "node --test src/*.test.ts",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@gloamtrade/sdk": "0.16.0",
+    "@noble/hashes": "2.5.0",
     "@stellar/stellar-sdk": "17.5.0"
   },
   "devDependencies": {

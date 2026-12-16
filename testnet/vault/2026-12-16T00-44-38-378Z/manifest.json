@@ -1,0 +1,26 @@
+{
+  "network": "testnet",
+  "status": "complete",
+  "asset": "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+  "symbol": "XLM",
+  "verifiers": {
+    "shield": "CBOGOFKXQBURSPNLBACTZF574DZAYPNARHBGO3ELTG3SRJ6AF32MBDEH",
+    "transfer": "CCSQD2FCI7L4NGYRWWW6KCOWRG3LY6JFM6UXAFCB7GENR47NDLMGRXCC",
+    "unshield": "CBAFEO2BFYLELHBOIM6JS4LYNDVBAPN74GTOTIDO4E6FHONVGM5VTDZL"
+  },
+  "payer": "GAPGPQYGZOHX3F7YSQ7ICZIPVJCT7BQ5XZHKDA5FRCXLUVSUKQAVONGJ",
+  "recipient": "GBABLI3ASXDFEU3DLACLNVJW5MOCOTQWWPDQTC6VGFBXNQ3ASQOOR7UZ",
+  "treasury": "GANLVQGSOF2X7W52GIT3B3XMPAPUWT3CMSBHDAZZVY2JTERJXX3GOWGQ",
+  "keys": "Generated for this run, never persisted; do not deposit into this prototype.",
+  "vault": "CC7XHJNUHHUKN5GVZYV6E4AD76WFUJHHAIRVWDODHBWMHZCB4CEVAIP7",
+  "code_hash": "24575949d6821f082da2296d10e065976113be834ba2b786658ed2d76adb5705",
+  "deploy_ledger": 6271651,
+  "checks": [
+    "event tree equals on-chain root",
+    "encrypted recipient memo opens",
+    "nullifiers spent",
+    "0.5% cash-out fee",
+    "recipient and treasury balances",
+    "vault emptied"
+  ]
+}
