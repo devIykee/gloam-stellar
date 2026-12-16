@@ -1,0 +1,17 @@
+[
+  {
+    "step": "upload-two-input-verifier",
+    "hash": "166de95cc2c12c321e120ef21803f8e2119023d7889695ffb703b01428669e6c",
+    "ledger": 6272052,
+    "tx_bytes": 77700,
+    "instructions": 66216598,
+    "disk_read_bytes": 0,
+    "write_bytes": 77552,
+    "read_entries": 0,
+    "write_entries": 1,
+    "fee_charged": 244922167,
+    "non_refundable_resource_fee": 224168,
+    "refundable_resource_fee": 244697899,
+    "rent_fee": 244697801
+  }
+]

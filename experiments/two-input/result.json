@@ -1,0 +1,84 @@
+{
+  "purpose": "Isolated two-input feasibility experiment; no deployed vault support",
+  "nested_component_grouping": true,
+  "monorepo_commit": "721a480d2e0d6cef02e543e8279b9646a7d5f6ad",
+  "circuit_sha256": "f7ce63dff7ef2574b947706287e577abef4190fe3ee3b76faff35c08b0fcd3bb",
+  "blob_keccak256": "18cba911541d8c9ba05586bd613bcb25ef8492d20e8c97b7a13a261f17db70be",
+  "blob_bytes": 118848,
+  "proof_bytes": 239744,
+  "params": {
+    "mu": 14,
+    "nu": 14,
+    "log_m": 6,
+    "log_k": 8,
+    "t": 85,
+    "log_n": 14,
+    "grind": 20,
+    "n_pub": 5
+  },
+  "measurement": {
+    "direct_instructions": 328634489,
+    "staged_instructions": 340003755,
+    "staged_memory_bytes": 3805008,
+    "staging_transactions": 2,
+    "cpu_limit": 400000000,
+    "staged_cpu_fits": true
+  },
+  "witness_checks": [
+    "40 + 30 pays 60 with 10 change",
+    "exact payment with zero change",
+    "i128 maximum amount",
+    "refused: duplicate note",
+    "refused: mixed assets",
+    "refused: value creation",
+    "refused: value destruction",
+    "refused: zero input",
+    "refused: zero input secret",
+    "refused: zero payment",
+    "refused: input above i128",
+    "refused: output above i128",
+    "refused: field-wrapped conservation",
+    "refused: unknown root",
+    "refused: forged second nullifier",
+    "refused: wrong second path",
+    "refused: non-boolean path index",
+    "refused: zero output secret",
+    "refused: duplicate outputs"
+  ],
+  "vault_measurement": {
+    "instructions": 362918365,
+    "memory_bytes": 5095639,
+    "cpu_limit": 400000000,
+    "cpu_fits": true,
+    "fixture": "synthetic two-leaf starting tree; real compiled vault and verifier"
+  },
+  "tools": {
+    "circom": "2.1.9",
+    "circomlib": "2.0.5",
+    "rustc": "1.97.1"
+  },
+  "retention_ledgers": {
+    "target": 1000000,
+    "threshold": 500000
+  },
+  "wasm_sha256": {
+    "gloam_pq_verifier": "156d5dad0c2f66665ab0e3acf058352ffedf00d7553274a18e15d308356afc37",
+    "gloam_vault": "fe579bae7ca15cd0bbf33dfd2fe9911011f9ed45b630221a123b135f639dd274"
+  },
+  "testnet_limits_read_2026_12_16": {
+    "contract_compute_v0": {
+      "ledger_max_instructions": "580000000",
+      "tx_max_instructions": "400000000",
+      "fee_rate_per_instructions_increment": "3",
+      "tx_memory_limit": 41943040
+    },
+    "contract_bandwidth_v0": {
+      "ledger_max_txs_size_bytes": 864000,
+      "tx_max_size_bytes": 132096,
+      "fee_tx_size1_kb": "203"
+    },
+    "contract_data_entry_size_bytes": 65536
+  },
+  "stellar_base_commit": "664d3a2df87083ec1bdd17fb76f42a60b7f2cf00",
+  "testnet_run": "testnet/2026-12-16T01-20-52-078Z"
+}

@@ -1,0 +1,25 @@
+{
+  "network": "testnet",
+  "status": "complete",
+  "asset": "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+  "symbol": "XLM",
+  "payer": "GA6EYKTZBW5MSOFDDH56BKRMFFN62E4WUEMWB52YS4AR2NCXEBGN3HV6",
+  "recipient": "GB3MMG3FDCJIMMZWNVKNFFRMCSW6EME6CVFOK47WO3PVMEPZIUUHCVSA",
+  "treasury": "GCRAYMQH3NCCLJXF32MDLRAMN4PJ2M4UYKSSB6UHWRJ2HDM5C77CKEWA",
+  "keys": "Generated for this run, held in memory only. Do not deposit into this prototype.",
+  "vault": "CAAHWKFEZV3NGDSHHY7XUIBFMZ6NYAWAXFT4QTL6UPL4IXHABAGMT4J7",
+  "verifier": "CB6MZRGPDN4U5TZ6RUVBWY25QLJVF6YM7DSBUD2JKKTOTWUXBQ3CRFYM",
+  "verifier_code_hash": "156d5dad0c2f66665ab0e3acf058352ffedf00d7553274a18e15d308356afc37",
+  "vault_code_hash": "fe579bae7ca15cd0bbf33dfd2fe9911011f9ed45b630221a123b135f639dd274",
+  "proof_bytes": 239552,
+  "checks": [
+    "two real deposits",
+    "both inputs spent atomically",
+    "event tree equals contract root",
+    "recipient decrypted memo",
+    "replay refused",
+    "both outputs cashed out",
+    "0.5% fees collected",
+    "vault empty"
+  ]
+}

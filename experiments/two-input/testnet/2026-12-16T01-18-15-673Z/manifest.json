@@ -1,0 +1,11 @@
+{
+  "network": "testnet",
+  "status": "failed",
+  "asset": "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+  "symbol": "XLM",
+  "payer": "GCZWXPDLDWCYYPMKJOJLJMR4GVB6PTUGWD3PIENCK6EUMME5P6BLJIG6",
+  "recipient": "GBWR4A62UK3JSWC5C42TXUXGNBCM274HJRTQ6ZNY3JJ3HHA554BGOTRI",
+  "treasury": "GADPU2MVIRPRKIYNTMSX2GKO6Z6E6XM27AR5Z6QVTL35CCEL3E7DOCJB",
+  "keys": "Generated for this run, held in memory only. Do not deposit into this prototype.",
+  "error": "Total fee (baseFee * operations + resourceFee) exceeds the maximum uint32 value (4294967295). Got 6699392045."
+}
